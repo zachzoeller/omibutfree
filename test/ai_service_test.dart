@@ -159,6 +159,38 @@ void main() {
     await root.delete(recursive: true);
   }, skip: realModels == null ? 'set ASR_MODEL_DIR to run' : false, timeout: const Timeout(Duration(minutes: 5)));
 
+  test('two downloads of the same model at once share one request', () async {
+    var requests = 0;
+    server.handler = (req, body) async {
+      requests++;
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      req.response.add(utf8.encode('not the real model'));
+    };
+    SettingsService.modelMirrorUrl = server.baseUrl;
+    final root = await Directory.systemTemp.createTemp('models');
+    const name = 'sherpa-onnx-whisper-tiny';
+    final a = ModelDownloader.download(modelName: name, modelsRoot: root.path);
+    final b = ModelDownloader.download(modelName: name, modelsRoot: root.path);
+    await expectLater(a, throwsA(isA<Exception>()));
+    await expectLater(b, throwsA(isA<Exception>()));
+    expect(requests, 1);
+    expect(root.listSync(), isEmpty);
+    await root.delete(recursive: true);
+  });
+
+  test('leftovers from an interrupted download are removed, the model is kept', () async {
+    final root = await Directory.systemTemp.createTemp('models');
+    const name = 'sherpa-onnx-whisper-tiny';
+    File('${root.path}/$name/tiny-encoder.onnx').createSync(recursive: true);
+    File('${root.path}/$name.tar.bz2').writeAsStringSync('partial');
+    File('${root.path}/$name.tar.bz2.part').writeAsStringSync('partial');
+    File('${root.path}/.staging-$name/$name/x').createSync(recursive: true);
+    await ModelDownloader.cleanLeftovers(root.path);
+    expect(root.listSync().map((e) => e.path.split('/').last), [name]);
+    expect(File('${root.path}/$name/tiny-encoder.onnx').existsSync(), isTrue);
+    await root.delete(recursive: true);
+  });
+
   test('model download with the wrong checksum is rejected and not installed', () async {
     server.handler = (req, body) async => req.response.add(utf8.encode('not the real model'));
     SettingsService.modelMirrorUrl = server.baseUrl;

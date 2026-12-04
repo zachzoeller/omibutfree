@@ -29,10 +29,61 @@ class ModelDownloader {
     return '${mirror.isEmpty ? githubBase : mirror}/$modelName.tar.bz2';
   }
 
+  /// Downloads in progress, by target folder. Listening can start from several
+  /// places at once (pendant auto-start, phone mic, SD card transcription);
+  /// they must share one download instead of racing on the same files.
+  static final Map<String, Future<void>> _inFlight = {};
+
   /// Downloads `<modelName>.tar.bz2` and extracts it so the model's files end
   /// up in `<modelsRoot>/<modelName>/`. The archive's top-level folder is the
   /// model name, so extracting into [modelsRoot] gives exactly that layout.
+  /// Concurrent calls for the same model wait for the one already running.
   static Future<void> download({
+    required String modelName,
+    required String modelsRoot,
+    void Function(double progress)? onProgress,
+  }) {
+    final key = '$modelsRoot/$modelName';
+    final running = _inFlight[key];
+    if (running != null) {
+      debugPrint('$modelName is already downloading; waiting for it');
+      return running;
+    }
+    final future = _download(modelName: modelName, modelsRoot: modelsRoot, onProgress: onProgress);
+    _inFlight[key] = future;
+    return future.whenComplete(() => _inFlight.remove(key));
+  }
+
+  /// Removes partial downloads and staging folders left by an interrupted run
+  /// (app killed mid-download). Safe whenever no download is running there.
+  static Future<void> cleanLeftovers(String modelsRoot) async {
+    if (_inFlight.keys.any((k) => k.startsWith('$modelsRoot/'))) return;
+    final root = Directory(modelsRoot);
+    if (!root.existsSync()) return;
+    for (final entry in root.listSync()) {
+      final name = entry.uri.pathSegments.where((s) => s.isNotEmpty).last;
+      if (name.endsWith('.tar.bz2') || name.endsWith('.part') || name.startsWith('.staging-')) {
+        try {
+          entry.deleteSync(recursive: true);
+          debugPrint('Removed leftover $name');
+        } catch (e) {
+          debugPrint('Could not remove leftover $name: $e');
+        }
+      }
+    }
+    // extractFileToDisk decompresses to a dart_archive* folder in the temp dir;
+    // only touch those when no download at all is running.
+    if (_inFlight.isNotEmpty) return;
+    try {
+      for (final entry in Directory.systemTemp.listSync()) {
+        if (entry is Directory && entry.path.split('/').last.startsWith('dart_archive')) {
+          entry.deleteSync(recursive: true);
+        }
+      }
+    } catch (_) {}
+  }
+
+  static Future<void> _download({
     required String modelName,
     required String modelsRoot,
     void Function(double progress)? onProgress,
@@ -42,6 +93,7 @@ class ModelDownloader {
       throw Exception('No pinned checksum for $modelName');
     }
 
+    await cleanLeftovers(modelsRoot);
     final root = Directory(modelsRoot)..createSync(recursive: true);
     final archive = File('${root.path}/$modelName.tar.bz2.part');
     final staging = Directory('${root.path}/.staging-$modelName');

@@ -72,6 +72,10 @@ class WhisperService {
       if (!await _isModelDownloaded()) {
         debugPrint('Whisper model not found, downloading...');
         await _downloadModel();
+      } else {
+        // Tidy up after a download that was interrupted earlier.
+        final appDir = await getApplicationDocumentsDirectory();
+        await ModelDownloader.cleanLeftovers('${appDir.path}/whisper_models');
       }
       
       final modelDir = await _getModelDir();

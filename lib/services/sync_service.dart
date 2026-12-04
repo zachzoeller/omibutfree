@@ -137,11 +137,13 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
       final url = SettingsService.nasUrl;
       final token = SettingsService.syncToken;
       var invalid = 0;
+      var batches = 0;
 
       // Bounded so a server that keeps accepting nothing can't loop forever.
       for (var round = 0; round < 1000; round++) {
         final entries = await DatabaseService.pendingSync(limit: maxBatchItems);
         if (entries.isEmpty) break;
+        batches++;
 
         final items = <Map<String, dynamic>>[];
         final sent = <OutboxEntry>[];
@@ -187,6 +189,15 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
         if (acked.isEmpty) throw const SyncException('NAS accepted nothing from the batch');
         await DatabaseService.ackSync(acked);
         await refreshPending();
+      }
+
+      // Nothing to send: still check the NAS answers, so "Last synced" always
+      // means the NAS was reached, and a wrong token or Tailscale being off
+      // shows up before there's data waiting.
+      if (batches == 0) {
+        final res = await client.get(_uri(url, '/v1/health'), headers: _headers(token)).timeout(requestTimeout);
+        if (res.statusCode == 401) throw const SyncException('NAS rejected the token');
+        if (res.statusCode != 200) throw SyncException('NAS answered HTTP ${res.statusCode}');
       }
 
       SettingsService.lastSyncAt = DateTime.now();

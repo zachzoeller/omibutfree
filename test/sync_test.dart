@@ -32,6 +32,7 @@ class FakeNas {
   final requests = <Map<String, dynamic>>[];
   final auth = <String?>[];
   int status = 200;
+  int healthChecks = 0;
   String Function(Map<String, dynamic> item) itemStatus = (_) => 'applied';
   Future<void> Function()? beforeReply;
 
@@ -40,6 +41,14 @@ class FakeNas {
   Future<void> start() async {
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((req) async {
+      if (req.method == 'GET') {
+        healthChecks++;
+        auth.add(req.headers.value('authorization'));
+        req.response.statusCode = status;
+        req.response.write(jsonEncode({'ok': status == 200}));
+        await req.response.close();
+        return;
+      }
       final body = jsonDecode(await utf8.decoder.bind(req).join()) as Map<String, dynamic>;
       requests.add(body);
       auth.add(req.headers.value('authorization'));
@@ -260,6 +269,26 @@ void main() {
       expect(await SyncService.instance.syncNow(), isTrue);
       expect(nas.requests.map((r) => (r['items'] as List).length), [100, 100, 30]);
       expect(await outbox(), isEmpty);
+    });
+
+    test('with nothing queued it still checks the NAS answers', () async {
+      expect(await SyncService.instance.syncNow(), isTrue);
+      expect(nas.healthChecks, 1);
+      expect(nas.requests, isEmpty);
+      expect(SettingsService.lastSyncAt, isNotNull);
+
+      SettingsService.lastSyncAt = null;
+      nas.status = 401;
+      expect(await SyncService.instance.syncNow(manual: true), isFalse);
+      expect(SettingsService.lastSyncAt, isNull, reason: 'no "last synced" without reaching the NAS');
+      expect(SettingsService.lastSyncError, 'NAS rejected the token');
+    });
+
+    test('an unreachable NAS is reported, not shown as synced', () async {
+      SettingsService.nasUrl = 'http://127.0.0.1:1'; // nothing listens there
+      expect(await SyncService.instance.syncNow(manual: true), isFalse);
+      expect(SettingsService.lastSyncAt, isNull);
+      expect(SettingsService.lastSyncError, isNotEmpty);
     });
 
     test('does nothing until both address and token are set', () async {

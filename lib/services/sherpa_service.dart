@@ -69,6 +69,10 @@ class SherpaService {
       if (!await _isModelDownloaded()) {
         debugPrint('Model not found, downloading...');
         await _downloadModel();
+      } else {
+        // Tidy up after a download that was interrupted earlier.
+        final appDir = await getApplicationDocumentsDirectory();
+        await ModelDownloader.cleanLeftovers('${appDir.path}/sherpa_models');
       }
       
       final modelDir = await _getModelDir();
