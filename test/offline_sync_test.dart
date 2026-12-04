@@ -283,7 +283,11 @@ void main() {
 
     /// Every save (in order) plus the database as it ends up (id → latest).
     final db = <String, Conversation>{};
-    setUp(db.clear);
+    final kept = <String>[]; // audio pieces handed over: "<id>__<firstSeq>"
+    setUp(() {
+      db.clear();
+      kept.clear();
+    });
 
     Future<(List<Conversation>, OfflineAudioProcessor)> run({bool silent = false, bool Function(Uint8List pcm)? speech}) async {
       final saved = <Conversation>[];
@@ -298,6 +302,10 @@ void main() {
           db[c.id] = c;
         },
         load: (id) async => db[id],
+        keepAudio: (id, seq, ogg) async {
+          expect(String.fromCharCodes(ogg.sublist(0, 4)), 'OggS');
+          kept.add('${id}__$seq');
+        },
       );
       return (saved, proc);
     }
@@ -330,6 +338,22 @@ void main() {
       expect(c.segments.map((s) => s.startTime), [0, 2, 4]);
       expect(c.segments.last.endTime, closeTo(5.0, 0.01)); // 50 frames total
       expect(saved.length, 3, reason: 'saved after each piece, so nothing waits on the next batch');
+    });
+
+    test('audio is kept for every piece of a conversation, silent middles included', () async {
+      await session(FakePendant(makeRing(30)), batch: 10).run();
+      var n = 0;
+      final (_, proc) = await run(speech: (_) => n++ != 1);
+      await proc.processAll(dir);
+      final id = db.keys.single;
+      expect(kept, ['${id}__0', '${id}__10', '${id}__20']);
+    });
+
+    test('silence that never became a conversation is not kept', () async {
+      await session(FakePendant(makeRing(20))).run();
+      final (_, proc) = await run(silent: true);
+      await proc.processAll(dir);
+      expect(kept, isEmpty);
     });
 
     test('a real pause at a batch boundary starts a new conversation', () async {

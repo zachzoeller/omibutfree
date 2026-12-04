@@ -33,6 +33,7 @@ class FakeNas {
   final auth = <String?>[];
   int status = 200;
   int healthChecks = 0;
+  final uploads = <String, int>{}; // path → bytes
   String Function(Map<String, dynamic> item) itemStatus = (_) => 'applied';
   Future<void> Function()? beforeReply;
 
@@ -41,6 +42,15 @@ class FakeNas {
   Future<void> start() async {
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((req) async {
+      if (req.method == 'PUT') {
+        final bytes = await req.fold<List<int>>([], (a, b) => a..addAll(b));
+        uploads[req.uri.path] = bytes.length;
+        auth.add(req.headers.value('authorization'));
+        req.response.statusCode = status;
+        req.response.write('{"ok":true}');
+        await req.response.close();
+        return;
+      }
       if (req.method == 'GET') {
         healthChecks++;
         auth.add(req.headers.value('authorization'));
@@ -86,6 +96,7 @@ void main() {
     await SettingsService.init();
     SyncService.instance.resetForTest();
     SyncService.instance.isOnWifiOverride = null;
+    SyncService.instance.audioUploadDir = () async => Directory('${tmp.path}/none');
   });
 
   tearDown(() async {
@@ -269,6 +280,24 @@ void main() {
       expect(await SyncService.instance.syncNow(), isTrue);
       expect(nas.requests.map((r) => (r['items'] as List).length), [100, 100, 30]);
       expect(await outbox(), isEmpty);
+    });
+
+    test('queued offline audio is uploaded and removed only after the NAS confirms', () async {
+      final up = Directory('${tmp.path}/upload')..createSync();
+      SyncService.instance.audioUploadDir = () async => up;
+      File('${up.path}/conv-1__0.ogg').writeAsBytesSync([0x4f, 0x67, 0x67, 0x53, 1, 2, 3]);
+      File('${up.path}/conv-1__1000.ogg').writeAsBytesSync([0x4f, 0x67, 0x67, 0x53]);
+
+      nas.status = 500;
+      expect(await SyncService.instance.syncNow(manual: true), isFalse);
+      expect(up.listSync().length, 2, reason: 'kept for retry');
+
+      nas.status = 200;
+      expect(await SyncService.instance.syncNow(manual: true), isTrue);
+      expect(nas.uploads, {'/v1/audio/conv-1/0.ogg': 7, '/v1/audio/conv-1/1000.ogg': 4});
+      expect(up.listSync(), isEmpty);
+      expect(SyncService.instance.pendingAudio, 0);
+      SyncService.instance.audioUploadDir = () async => Directory('${tmp.path}/none');
     });
 
     test('with nothing queued it still checks the NAS answers', () async {

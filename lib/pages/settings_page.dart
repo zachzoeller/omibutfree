@@ -424,7 +424,8 @@ class _SettingsPageState extends State<SettingsPage> {
                       ? 'Off · enter the NAS address and token'
                       : sync.isSyncing
                           ? 'Syncing…'
-                          : '${last == null ? 'Never synced' : 'Last synced ${_ago(last)}'} · ${sync.pendingCount} pending';
+                          : '${last == null ? 'Never synced' : 'Last synced ${_ago(last)}'} · ${sync.pendingCount} pending'
+                              '${sync.pendingAudio > 0 ? ' · ${sync.pendingAudio} audio' : ''}';
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [

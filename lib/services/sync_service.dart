@@ -8,10 +8,12 @@
 /// background modes), so the timer keeps syncing then too.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
 import 'database_service.dart';
+import 'offline_sync_service.dart';
 import 'settings_service.dart';
 
 class SyncService extends ChangeNotifier with WidgetsBindingObserver {
@@ -29,6 +31,11 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
 
   /// For tests: skip the connectivity plugin.
   Future<bool> Function()? isOnWifiOverride;
+
+  /// Where offline audio waits for upload (tests point it at a temp dir).
+  Future<Directory> Function() audioUploadDir = OfflineSyncService.audioUploadDir;
+  int _pendingAudio = 0;
+  int get pendingAudio => _pendingAudio;
 
   Timer? _timer;
   Timer? _debounce;
@@ -191,10 +198,12 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
         await refreshPending();
       }
 
+      await _uploadAudio(url, token);
+
       // Nothing to send: still check the NAS answers, so "Last synced" always
       // means the NAS was reached, and a wrong token or Tailscale being off
       // shows up before there's data waiting.
-      if (batches == 0) {
+      if (batches == 0 && _uploadedThisRun == 0) {
         final res = await client.get(_uri(url, '/v1/health'), headers: _headers(token)).timeout(requestTimeout);
         if (res.statusCode == 401) throw const SyncException('NAS rejected the token');
         if (res.statusCode != 200) throw SyncException('NAS answered HTTP ${res.statusCode}');
@@ -218,6 +227,42 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
     } finally {
       _syncing = false;
       await refreshPending();
+      notifyListeners();
+    }
+  }
+
+  int _uploadedThisRun = 0;
+
+  static final _audioName = RegExp(r'^(.+)__(\d+)\.ogg$');
+
+  /// Uploads queued offline audio, oldest first; each file is deleted only
+  /// after the NAS confirms it. Re-uploading the same piece overwrites it.
+  Future<void> _uploadAudio(String url, String token) async {
+    _uploadedThisRun = 0;
+    final dir = await audioUploadDir();
+    if (!dir.existsSync()) {
+      _pendingAudio = 0;
+      return;
+    }
+    final files = dir.listSync().whereType<File>().where((f) => f.path.endsWith('.ogg')).toList()
+      ..sort((a, b) => a.path.compareTo(b.path));
+    _pendingAudio = files.length;
+    notifyListeners();
+    for (final f in files) {
+      final m = _audioName.firstMatch(f.uri.pathSegments.last);
+      if (m == null) continue;
+      final res = await client
+          .put(
+            _uri(url, '/v1/audio/${m.group(1)}/${m.group(2)}.ogg'),
+            headers: {'Authorization': 'Bearer $token', 'Content-Type': 'audio/ogg'},
+            body: await f.readAsBytes(),
+          )
+          .timeout(const Duration(seconds: 120));
+      if (res.statusCode == 401) throw const SyncException('NAS rejected the token');
+      if (res.statusCode != 200) throw SyncException('NAS answered HTTP ${res.statusCode} for audio');
+      await f.delete();
+      _uploadedThisRun++;
+      _pendingAudio--;
       notifyListeners();
     }
   }

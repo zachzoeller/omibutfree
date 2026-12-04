@@ -13,6 +13,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 import '../models/conversation.dart';
+import 'ogg_opus.dart';
 import 'ring_protocol.dart';
 import 'ring_sync.dart';
 
@@ -129,6 +130,12 @@ class OfflineAudioProcessor {
 
   final Duration maxGap;
 
+  /// Receives each piece of a saved conversation's audio as an Ogg Opus file
+  /// (the pendant's own Opus frames, not re-encoded), to keep or upload.
+  /// Named by conversation id and the piece's first ring sequence, so a
+  /// re-run overwrites rather than duplicates.
+  final Future<void> Function(String conversationId, int firstSeq, Uint8List ogg)? keepAudio;
+
   OfflineAudioProcessor({
     required this.decode,
     required this.transcribe,
@@ -136,6 +143,7 @@ class OfflineAudioProcessor {
     required this.load,
     required this.deviceKey,
     this.maxGap = const Duration(minutes: 2),
+    this.keepAudio,
   });
 
   /// Stable across re-fetches of the same audio (same position and start
@@ -219,6 +227,12 @@ class OfflineAudioProcessor {
           saves++;
         }
         saved = true;
+      }
+
+      // Keep the audio of anything that belongs to a conversation (silent
+      // stretches inside one too, so playback stays continuous).
+      if (saved && keepAudio != null && g.frames.isNotEmpty) {
+        await keepAudio!(id, g.firstSeq, OggOpusWriter.build(g.frames));
       }
 
       if (i == groups.length - 1) {

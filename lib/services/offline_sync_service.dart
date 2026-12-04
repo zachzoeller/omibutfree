@@ -50,6 +50,9 @@ class OfflineSyncService extends ChangeNotifier {
   static Future<Directory> audioDir() async =>
       Directory('${(await getApplicationDocumentsDirectory()).path}/offline_audio');
 
+  /// Ogg files waiting to be uploaded to the NAS (SyncService drains it).
+  static Future<Directory> audioUploadDir() async => Directory('${(await audioDir()).path}/upload');
+
   void _set(String status, {double? progress}) {
     _status = status;
     _progress = progress;
@@ -149,6 +152,14 @@ class OfflineSyncService extends ChangeNotifier {
         transcribe: (pcm) => SherpaService.transcribeInBackground(modelDir, pcm),
         save: _save!,
         load: DatabaseService.getConversation,
+        keepAudio: (id, firstSeq, ogg) async {
+          final up = await audioUploadDir();
+          up.createSync(recursive: true);
+          final f = File('${up.path}/${id}__$firstSeq.ogg');
+          final tmp = File('${f.path}.tmp');
+          await tmp.writeAsBytes(ogg, flush: true);
+          await tmp.rename(f.path);
+        },
       );
       await processor.processAll(dir, onStatus: (s) => _set(s));
     } finally {
