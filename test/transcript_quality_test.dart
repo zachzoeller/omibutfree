@@ -49,8 +49,8 @@ void main() {
     for (var i = 0; i < all.length; i += 3200) {
       service.addAudio(Uint8List.sublistView(all, i, (i + 3200).clamp(0, all.length)));
     }
-    final beforeFlush = segments.length;
-    service.flush(); // no trailing silence: the end only arrives via flush
+    await service.flush(); // no trailing silence: the end only arrives via flush
+    final beforeFlush = segments.where((s) => s.endTime < (all.length / 2 / 16000) - 0.01).length;
     service.dispose();
 
     final totalSeconds = all.length / 2 / 16000;

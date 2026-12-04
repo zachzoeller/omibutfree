@@ -706,7 +706,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     debugPrint('Double tap: capturing a reminder');
     _traceReminder('start (listening=$_isListening)');
     // Words already being spoken belong to the conversation, not the reminder.
-    _flushTranscribers();
+    await _flushTranscribers();
     _reminderTranscript = '';
     _reminderFrames = [];
     _isReminderCaptureActive = true;
@@ -731,11 +731,22 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     SettingsService.prefs.setString('reminder_debug', lines.skip(lines.length > 40 ? lines.length - 40 : 0).join('\n'));
   }
 
+  bool _finishingReminder = false;
+
   Future<void> _finishReminderCapture() async {
-    if (!_isReminderCaptureActive) return;
+    // A tap and a timer can both end a capture; only the first counts.
+    if (!_isReminderCaptureActive || _finishingReminder) return;
+    _finishingReminder = true;
     _reminderMaxTimer?.cancel();
     _reminderQuietTimer?.cancel();
-    _flushTranscribers(); // the last words arrive while capture is still on
+    try {
+      await _flushTranscribers(); // the last words arrive while capture is still on
+    } finally {
+      _finishingReminder = false;
+    }
+    // Segments arriving during the flush restarted these; stop them again.
+    _reminderMaxTimer?.cancel();
+    _reminderQuietTimer?.cancel();
     _isReminderCaptureActive = false;
     notifyListeners();
 
@@ -797,14 +808,15 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
   /// On-device transcribers hold the sentence in progress until they detect
   /// its end; hand it over now (it arrives via _onTranscriptReceived).
-  void _flushTranscribers() {
-    _sherpaService?.flush();
+  Future<void> _flushTranscribers() async {
     _whisperService?.flush();
+    // Live decoding runs in a worker: wait until its last words arrive.
+    await _sherpaService?.flush();
   }
 
   /// Manually save current conversation without waiting for silence
   Future<void> manualSaveConversation() async {
-    _flushTranscribers();
+    await _flushTranscribers();
     if (_liveSegments.isNotEmpty) {
       await _saveCurrentConversation();
     }
@@ -817,7 +829,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     _cancelSilenceTimer();
 
     // Get the words still being transcribed into this conversation first
-    _flushTranscribers();
+    await _flushTranscribers();
 
     // Save any pending conversation
     if (_hasActiveConversation && _liveSegments.isNotEmpty) {

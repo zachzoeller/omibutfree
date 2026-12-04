@@ -12,8 +12,6 @@ import 'model_downloader.dart';
 import 'transcript_text.dart';
 
 class SherpaService {
-  sherpa.OnlineRecognizer? _recognizer;
-  sherpa.OnlineStream? _stream;
   bool _isInitialized = false;
   bool _isProcessing = false;
   
@@ -31,13 +29,7 @@ class SherpaService {
   /// Models this app used before; deleted to free space.
   static const List<String> obsoleteModels = ['sherpa-onnx-streaming-zipformer-en-20M-2023-02-17'];
   
-  // State for buffering
-  String _lastText = '';
 
-  // Audio position, in samples since processing started, for segment times
-  int _samplesFed = 0;
-  int _utteranceStartSample = 0;
-  Timer? _emitTimer;
   
   SherpaService({
     this.onTranscript,
@@ -171,14 +163,29 @@ class SherpaService {
     return Isolate.run(() => transcribeAll(modelDir, pcm, libraryDir: libraryDir));
   }
 
-  /// Initialize Sherpa-ONNX with streaming ASR model
+  // -------------------------------------------------------------------
+  // Live transcription runs in a worker isolate: decoding on the main
+  // isolate could stall the UI long enough under load for iOS to kill the
+  // app (watchdog 0x8BADF00D). The main isolate only forwards PCM and
+  // receives finished segments.
+
+  Isolate? _isolate;
+  SendPort? _worker;
+  ReceivePort? _inbox;
+  int _flushId = 0;
+  final Map<int, Completer<void>> _flushes = {};
+
+  /// The model drops speech in its first ~0.5 s and decodes behind the
+  /// audio, so a stream is primed with silence at the start and padded with
+  /// silence before a flush. Not counted in segment times.
+  static const double leadInSeconds = 0.5;
+  static const double tailPaddingSeconds = 1.5; // Kroko decodes further behind the audio than the old model
+
+  /// Initialize Sherpa-ONNX with the streaming model (in its worker).
   Future<void> initialize() async {
     if (_isInitialized) return;
-    
     try {
       debugPrint('Initializing Sherpa-ONNX...');
-      
-      // Check if model is downloaded
       if (!await _isModelDownloaded()) {
         debugPrint('Model not found, downloading...');
         await _downloadModel();
@@ -191,20 +198,32 @@ class SherpaService {
           if (d.existsSync()) d.deleteSync(recursive: true);
         }
       }
-      
       final modelDir = await _getModelDir();
-      debugPrint('Using model from: $modelDir');
-      
-      // Initialize sherpa-onnx bindings first
-      sherpa.initBindings(testLibraryDir);
-      final config = recognizerConfig(modelDir);
-      
-      _recognizer = sherpa.OnlineRecognizer(config);
-      _stream = _recognizer!.createStream();
-      
+
+      final inbox = ReceivePort();
+      final ready = Completer<SendPort>();
+      inbox.listen((msg) {
+        final m = msg as List;
+        switch (m[0]) {
+          case 'ready':
+            ready.complete(m[1] as SendPort);
+          case 'error':
+            if (!ready.isCompleted) ready.completeError(Exception(m[1]));
+            debugPrint('Live transcriber error: ${m[1]}');
+          case 'seg':
+            final seg = TranscriptSegment(
+                text: m[1] as String, speakerId: 0, startTime: m[2] as double, endTime: m[3] as double);
+            debugPrint('Sherpa finalized: ${seg.text}');
+            onTranscript?.call([seg]);
+          case 'flushed':
+            _flushes.remove(m[1] as int)?.complete();
+        }
+      });
+      _inbox = inbox;
+      _isolate = await Isolate.spawn(_liveWorkerMain, [inbox.sendPort, modelDir, testLibraryDir]);
+      _worker = await ready.future.timeout(const Duration(seconds: 60));
       _isInitialized = true;
       debugPrint('Sherpa-ONNX initialized successfully');
-      
     } catch (e) {
       debugPrint('Failed to initialize Sherpa-ONNX: $e');
       onError?.call('Failed to initialize Sherpa-ONNX: $e');
@@ -212,154 +231,133 @@ class SherpaService {
     }
   }
 
-  /// Start processing audio
+  /// Start processing audio (fresh timing, primed stream).
   void startProcessing() {
     if (!_isInitialized) {
       onError?.call('Sherpa-ONNX not initialized');
       return;
     }
-    
-    _lastText = '';
-    _samplesFed = 0;
-    _utteranceStartSample = 0;
+    _worker!.send(['start']);
     _isProcessing = true;
-    _feedSilence(leadInSeconds);
-    
     debugPrint('Sherpa-ONNX processing started');
   }
 
-  /// Add audio data to stream (expects PCM16 format)
+  /// Add audio (PCM16, 16 kHz mono). Returns at once; decoding happens in
+  /// the worker.
   void addAudio(Uint8List audioData) {
-    if (!_isProcessing || _recognizer == null || _stream == null) return;
-    
-    try {
-      // Convert PCM16 bytes to float samples
-      final samples = _bytesToFloatSamples(audioData);
-      
-      // Feed to recognizer
-      _stream!.acceptWaveform(sampleRate: sampleRate, samples: samples);
-      _samplesFed += samples.length;
-      
-      // Process all ready frames
-      while (_recognizer!.isReady(_stream!)) {
-        _recognizer!.decode(_stream!);
-      }
-      
-      // Check for valid endpoint (end of sentence/utterance)
-      // This is crucial to avoid emitting partial duplicates
-      final isEndpoint = _recognizer!.isEndpoint(_stream!);
-      
-      if (isEndpoint) {
-        final result = _recognizer!.getResult(_stream!);
-        if (result.text.isNotEmpty) {
-          _lastText = result.text;
-          _checkAndEmit(); // Emit the final segment
-        }
-      }
-    } catch (e) {
-      debugPrint('Sherpa-ONNX audio processing error: $e');
-    }
-  }
-  
-  /// Convert PCM16 bytes to float samples
-  Float32List _bytesToFloatSamples(Uint8List bytes) {
-    // Ensure we have an even number of bytes
-    final validLength = bytes.length - (bytes.length % 2);
-    if (validLength == 0) return Float32List(0);
-    
-    // Use ByteData for safe access regardless of buffer alignment
-    final byteData = ByteData.sublistView(bytes, 0, validLength);
-    final numSamples = validLength ~/ 2;
-    final floatSamples = Float32List(numSamples);
-    
-    for (int i = 0; i < numSamples; i++) {
-      final int16Value = byteData.getInt16(i * 2, Endian.little);
-      floatSamples[i] = int16Value / 32768.0;
-    }
-    return floatSamples;
-  }
-
-  /// Emit segment and reset stream
-  void _checkAndEmit() {
-    if (_lastText.isEmpty) return;
-    
-    final text = tidyTranscriptText(_lastText);
-    if (text.isEmpty) return;
-    
-    debugPrint('Sherpa finalized: $text');
-    
-    // Emit as segment, timed by how much audio had been fed
-    final segment = TranscriptSegment(
-      text: text,
-      speakerId: 0,
-      startTime: samplesToSeconds(_utteranceStartSample, sampleRate),
-      endTime: samplesToSeconds(_samplesFed, sampleRate),
-    );
-    
-    onTranscript?.call([segment]);
-    
-    // Reset stream for next utterance
-    if (_recognizer != null && _stream != null) {
-      _recognizer!.reset(_stream!);
-      _lastText = '';
-    }
-    _utteranceStartSample = _samplesFed;
-  }
-
-  /// The model drops speech in its first ~0.5 s and decodes a little behind
-  /// the audio, so a stream is primed with silence at the start and padded
-  /// with silence before a flush. Not counted in segment times.
-  static const double leadInSeconds = 0.5;
-  static const double tailPaddingSeconds = 1.5; // Kroko decodes further behind the audio than the old model
-
-  void _feedSilence(double seconds) {
-    if (_recognizer == null || _stream == null) return;
-    _stream!.acceptWaveform(
-      sampleRate: sampleRate,
-      samples: Float32List((sampleRate * seconds).round()),
-    );
+    if (!_isProcessing || _worker == null || audioData.isEmpty) return;
+    _worker!.send(['audio', TransferableTypedData.fromList([audioData])]);
   }
 
   /// Emits the utterance in progress, if any, without waiting for an
-  /// endpoint. Call before saving a conversation so the last words aren't lost.
-  void flush() {
-    if (!_isProcessing || _recognizer == null || _stream == null) return;
-    try {
-      _feedSilence(tailPaddingSeconds);
-      while (_recognizer!.isReady(_stream!)) {
-        _recognizer!.decode(_stream!);
-      }
-      final partial = _recognizer!.getResult(_stream!).text;
-      if (partial.trim().isNotEmpty) {
-        _lastText = partial;
-        _checkAndEmit();
-      }
-    } catch (e) {
-      debugPrint('Sherpa flush error: $e');
-    }
+  /// endpoint. Completes once every segment for audio sent so far has been
+  /// delivered to [onTranscript]. Await it before saving a conversation or
+  /// finishing a reminder so the last words land in the right place.
+  Future<void> flush() {
+    if (!_isProcessing || _worker == null) return Future.value();
+    final id = ++_flushId;
+    final done = Completer<void>();
+    _flushes[id] = done;
+    _worker!.send(['flush', id]);
+    return done.future.timeout(const Duration(seconds: 10), onTimeout: () {
+      _flushes.remove(id);
+    });
   }
 
-  /// Stop processing
+  /// Stop processing (call flush() first to keep the last words).
   void stopProcessing() {
-    _emitTimer?.cancel();
-    _emitTimer = null;
     _isProcessing = false;
-    
-    // Emit any remaining text
-    if (_lastText.isNotEmpty) {
-      _checkAndEmit();
-    }
-    
     debugPrint('Sherpa-ONNX processing stopped');
   }
 
   /// Dispose resources
   void dispose() {
     stopProcessing();
-    _stream?.free();
-    _recognizer?.free();
-    _stream = null;
-    _recognizer = null;
+    for (final c in _flushes.values) {
+      if (!c.isCompleted) c.complete();
+    }
+    _flushes.clear();
+    _isolate?.kill(priority: Isolate.immediate);
+    _isolate = null;
+    _worker = null;
+    _inbox?.close();
+    _inbox = null;
     _isInitialized = false;
+  }
+
+}
+
+void _liveWorkerMain(List<Object?> args) {
+  final main = args[0] as SendPort;
+  try {
+    sherpa.initBindings(args[2] as String?);
+    final recognizer = sherpa.OnlineRecognizer(SherpaService.recognizerConfig(args[1] as String));
+    var stream = recognizer.createStream();
+    var fed = 0;
+    var utteranceStart = 0;
+    const rate = SherpaService.sampleRate;
+
+    void silence(double seconds) =>
+        stream.acceptWaveform(sampleRate: rate, samples: Float32List((rate * seconds).round()));
+
+    void emit(String raw) {
+      final text = tidyTranscriptText(raw);
+      if (text.isNotEmpty) {
+        main.send(['seg', text, samplesToSeconds(utteranceStart, rate), samplesToSeconds(fed, rate)]);
+      }
+      recognizer.reset(stream);
+      utteranceStart = fed;
+    }
+
+    final inbox = ReceivePort();
+    inbox.listen((msg) {
+      final m = msg as List;
+      try {
+        switch (m[0]) {
+          case 'start':
+            stream.free();
+            stream = recognizer.createStream();
+            fed = 0;
+            utteranceStart = 0;
+            silence(SherpaService.leadInSeconds);
+          case 'audio':
+            final bytes = (m[1] as TransferableTypedData).materialize().asUint8List();
+            final bd = ByteData.sublistView(bytes, 0, bytes.length - bytes.length % 2);
+            final n = bd.lengthInBytes ~/ 2;
+            final samples = Float32List(n);
+            for (var i = 0; i < n; i++) {
+              samples[i] = bd.getInt16(i * 2, Endian.little) / 32768.0;
+            }
+            stream.acceptWaveform(sampleRate: rate, samples: samples);
+            fed += n;
+            while (recognizer.isReady(stream)) {
+              recognizer.decode(stream);
+            }
+            if (recognizer.isEndpoint(stream)) {
+              final text = recognizer.getResult(stream).text;
+              if (text.trim().isNotEmpty) {
+                emit(text);
+              } else {
+                recognizer.reset(stream);
+                utteranceStart = fed;
+              }
+            }
+          case 'flush':
+            silence(SherpaService.tailPaddingSeconds);
+            while (recognizer.isReady(stream)) {
+              recognizer.decode(stream);
+            }
+            final partial = recognizer.getResult(stream).text;
+            if (partial.trim().isNotEmpty) emit(partial);
+            main.send(['flushed', m[1]]);
+        }
+      } catch (e) {
+        main.send(['error', '$e']);
+        if (m[0] == 'flush') main.send(['flushed', m[1]]);
+      }
+    });
+    main.send(['ready', inbox.sendPort]);
+  } catch (e) {
+    main.send(['error', '$e']);
   }
 }
