@@ -3,6 +3,8 @@ import 'dart:async';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+import 'ring_protocol.dart';
+import 'ring_sync.dart';
 
 // Omi device UUIDs (extracted from original app)
 const String omiServiceUuid = '19b10000-e8f2-537e-4f6c-d104768a1214';
@@ -670,5 +672,93 @@ class BleService {
     _buttonController.close();
     _storageController.close();
     _storageSubscription?.cancel();
+  }
+
+  // =============== Offline storage (ring, firmware 3.0.20+) and clock ===============
+
+  Future<BluetoothCharacteristic?> _findCharacteristic(String serviceUuid, String charUuid) async {
+    if (_connectedDevice == null) return null;
+    final services = _connectedDevice!.servicesList.isNotEmpty
+        ? _connectedDevice!.servicesList
+        : await _connectedDevice!.discoverServices();
+    for (final s in services) {
+      if (s.uuid.toString().toLowerCase() != serviceUuid) continue;
+      for (final c in s.characteristics) {
+        if (c.uuid.toString().toLowerCase() == charUuid) return c;
+      }
+    }
+    return null;
+  }
+
+  /// Firmware revision string, e.g. "3.0.21", or null if unavailable.
+  Future<String?> readFirmwareVersion() async {
+    try {
+      final c = await _findCharacteristic(deviceInformationServiceUuid, firmwareRevisionCharacteristicUuid);
+      if (c == null) return null;
+      final v = await c.read();
+      return v.isEmpty ? null : String.fromCharCodes(v).trim();
+    } catch (e) {
+      debugPrint('readFirmwareVersion failed: $e');
+      return null;
+    }
+  }
+
+  /// Sets the pendant's clock to now. Without it, newer firmware can't date
+  /// offline audio (and some versions discard it). Returns false if the
+  /// pendant has no time-sync service (older firmware).
+  Future<bool> syncTime() async {
+    try {
+      final c = await _findCharacteristic(RingProtocol.timeSyncServiceUuid, RingProtocol.timeSyncWriteCharUuid);
+      if (c == null) return false;
+      await c.write(RingProtocol.encodeTimeSync(DateTime.now()), withoutResponse: false);
+      debugPrint('Pendant clock set');
+      return true;
+    } catch (e) {
+      debugPrint('syncTime failed: $e');
+      return false;
+    }
+  }
+
+  Future<RingStatus?> readRingStatus() async {
+    try {
+      final c = await _findCharacteristic(RingProtocol.storageServiceUuid, RingProtocol.statusCharUuid);
+      if (c == null) return null;
+      return RingProtocol.parseStatus(await c.read());
+    } catch (e) {
+      debugPrint('readRingStatus failed: $e');
+      return null;
+    }
+  }
+
+  /// Subscribes to the storage control characteristic and returns a link for
+  /// RingSyncSession, or null if the pendant has no offline storage.
+  Future<BleStorageLink?> openStorageLink() async {
+    final control = await _findCharacteristic(RingProtocol.storageServiceUuid, RingProtocol.controlCharUuid);
+    final status = await _findCharacteristic(RingProtocol.storageServiceUuid, RingProtocol.statusCharUuid);
+    if (control == null || status == null) return null;
+    final link = BleStorageLink(control, status);
+    await control.setNotifyValue(true);
+    return link;
+  }
+}
+
+class BleStorageLink implements StorageLink {
+  final BluetoothCharacteristic _control;
+  final BluetoothCharacteristic _status;
+  BleStorageLink(this._control, this._status);
+
+  @override
+  Future<List<int>> readStatus() => _status.read();
+
+  @override
+  Stream<List<int>> get notifications => _control.onValueReceived;
+
+  @override
+  Future<void> writeControl(List<int> data) => _control.write(data, withoutResponse: false);
+
+  Future<void> close() async {
+    try {
+      await _control.setNotifyValue(false);
+    } catch (_) {}
   }
 }

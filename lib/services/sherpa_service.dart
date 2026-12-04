@@ -1,6 +1,7 @@
 /// Sherpa-ONNX transcription service with real-time streaming ASR
 /// Using streaming-zipformer-en-20M model for English
 import 'dart:async';
+import 'dart:isolate';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
@@ -71,6 +72,100 @@ class SherpaService {
     );
   }
 
+
+  /// Model folder, downloading the model first if needed.
+  Future<String> ensureModel() async {
+    if (!await _isModelDownloaded()) await _downloadModel();
+    return _getModelDir();
+  }
+
+  static sherpa.OnlineRecognizerConfig recognizerConfig(String modelDir) {
+    return sherpa.OnlineRecognizerConfig(
+      model: sherpa.OnlineModelConfig(
+        transducer: sherpa.OnlineTransducerModelConfig(
+          encoder: '$modelDir/encoder-epoch-99-avg-1.onnx',
+          decoder: '$modelDir/decoder-epoch-99-avg-1.onnx',
+          joiner: '$modelDir/joiner-epoch-99-avg-1.onnx',
+        ),
+        tokens: '$modelDir/tokens.txt',
+        debug: false,
+        numThreads: 2,
+      ),
+      enableEndpoint: true,
+    );
+  }
+
+  /// Transcribes a whole recording (16 kHz mono PCM16) in one go, with the
+  /// same timing, lead-in, padding and casing rules as live transcription.
+  /// Synchronous and CPU-heavy: run it with Isolate.run (see
+  /// [transcribeInBackground]).
+  static List<TranscriptSegment> transcribeAll(String modelDir, Uint8List pcm, {String? libraryDir}) {
+    sherpa.initBindings(libraryDir);
+    final recognizer = sherpa.OnlineRecognizer(recognizerConfig(modelDir));
+    final stream = recognizer.createStream();
+    final segments = <TranscriptSegment>[];
+    var fed = 0;
+    var utteranceStart = 0;
+
+    void emit(String raw) {
+      final text = tidyTranscriptText(raw);
+      if (text.isNotEmpty) {
+        segments.add(TranscriptSegment(
+          text: text,
+          speakerId: 0,
+          startTime: samplesToSeconds(utteranceStart, sampleRate),
+          endTime: samplesToSeconds(fed, sampleRate),
+        ));
+      }
+      recognizer.reset(stream);
+      utteranceStart = fed;
+    }
+
+    try {
+      stream.acceptWaveform(sampleRate: sampleRate, samples: Float32List((sampleRate * leadInSeconds).round()));
+      final bd = ByteData.sublistView(pcm, 0, pcm.length - pcm.length % 2);
+      final total = bd.lengthInBytes ~/ 2;
+      const chunk = sampleRate ~/ 10; // 100 ms, like the pendant stream
+      for (var i = 0; i < total; i += chunk) {
+        final n = (i + chunk > total ? total : i + chunk) - i;
+        final samples = Float32List(n);
+        for (var j = 0; j < n; j++) {
+          samples[j] = bd.getInt16((i + j) * 2, Endian.little) / 32768.0;
+        }
+        stream.acceptWaveform(sampleRate: sampleRate, samples: samples);
+        fed += n;
+        while (recognizer.isReady(stream)) {
+          recognizer.decode(stream);
+        }
+        if (recognizer.isEndpoint(stream)) {
+          final text = recognizer.getResult(stream).text;
+          if (text.trim().isNotEmpty) {
+            emit(text);
+          } else {
+            recognizer.reset(stream);
+            utteranceStart = fed;
+          }
+        }
+      }
+      stream.acceptWaveform(sampleRate: sampleRate, samples: Float32List((sampleRate * tailPaddingSeconds).round()));
+      stream.inputFinished();
+      while (recognizer.isReady(stream)) {
+        recognizer.decode(stream);
+      }
+      final last = recognizer.getResult(stream).text;
+      if (last.trim().isNotEmpty) emit(last);
+      return segments;
+    } finally {
+      stream.free();
+      recognizer.free();
+    }
+  }
+
+  /// [transcribeAll] on a background isolate so the app stays responsive.
+  static Future<List<TranscriptSegment>> transcribeInBackground(String modelDir, Uint8List pcm, {String? libraryDir}) {
+    return Isolate.run(() => transcribeAll(modelDir, pcm, libraryDir: libraryDir));
+  }
+
   /// Initialize Sherpa-ONNX with streaming ASR model
   Future<void> initialize() async {
     if (_isInitialized) return;
@@ -93,25 +188,7 @@ class SherpaService {
       
       // Initialize sherpa-onnx bindings first
       sherpa.initBindings(testLibraryDir);
-      
-      // Configure the transducer model
-      final transducer = sherpa.OnlineTransducerModelConfig(
-        encoder: '$modelDir/encoder-epoch-99-avg-1.onnx',
-        decoder: '$modelDir/decoder-epoch-99-avg-1.onnx',
-        joiner: '$modelDir/joiner-epoch-99-avg-1.onnx',
-      );
-      
-      final modelConfig = sherpa.OnlineModelConfig(
-        transducer: transducer,
-        tokens: '$modelDir/tokens.txt',
-        debug: false,
-        numThreads: 2,
-      );
-      
-      final config = sherpa.OnlineRecognizerConfig(
-        model: modelConfig,
-        enableEndpoint: true,
-      );
+      final config = recognizerConfig(modelDir);
       
       _recognizer = sherpa.OnlineRecognizer(config);
       _stream = _recognizer!.createStream();

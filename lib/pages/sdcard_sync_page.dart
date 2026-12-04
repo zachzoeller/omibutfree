@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../providers/app_provider.dart';
 import '../services/ble_service.dart';
 import '../services/sdcard_sync_service.dart';
+import '../services/ring_protocol.dart';
 
 class SdCardSyncPage extends StatefulWidget {
   const SdCardSyncPage({super.key});
@@ -41,6 +42,10 @@ class _SdCardSyncPageState extends State<SdCardSyncPage> with TickerProviderStat
     
     // Check for pending data and load synced files on load
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      // The manual flow below speaks only the pre-3.0.17 protocol; never send
+      // its commands to newer firmware.
+      final p = context.read<AppProvider>().offlineSync.protocol;
+      if (p != StorageProtocol.legacySdCard) return;
       _checkForData();
       _loadSyncedFiles();
     });
@@ -356,6 +361,87 @@ class _SdCardSyncPageState extends State<SdCardSyncPage> with TickerProviderStat
     });
   }
 
+  /// Firmware 3.0.17+ (or not yet known): offline audio is handled
+  /// automatically by OfflineSyncService; show what it is doing.
+  Widget _buildAutoSyncView(AppProvider provider) {
+    final sync = provider.offlineSync;
+    return ListenableBuilder(
+      listenable: sync,
+      builder: (context, _) {
+        final theme = Theme.of(context);
+        final muted = TextStyle(color: theme.colorScheme.onSurface.withOpacity(0.6), fontSize: 13);
+        String headline;
+        switch (sync.protocol) {
+          case StorageProtocol.ring:
+            headline = 'Offline audio syncs automatically';
+          case StorageProtocol.multiFile:
+            headline = 'Update your Omi firmware';
+          default:
+            headline = 'Connect your Omi';
+        }
+        String clock;
+        if (sync.clockSet == null) {
+          clock = 'Not checked yet';
+        } else if (sync.clockSet!) {
+          clock = 'Set on this connection';
+        } else {
+          clock = 'This firmware has no clock service';
+        }
+        final rows = <(String, String)>[
+          ('Firmware', sync.firmware ?? 'Unknown'),
+          ('Pendant clock', clock),
+          ('Last fetch', sync.lastFetchAt == null
+              ? 'Nothing fetched yet'
+              : '${sync.lastFetchAt.toString().substring(0, 16)} · ${sync.lastFetchedRecords} records'),
+          ('Waiting to transcribe', '${sync.pendingBatches} batch(es)'),
+          if (sync.droppedPackets > 0) ('Lost on pendant', '${sync.droppedPackets} records (storage was full)'),
+        ];
+        return ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            Text(headline, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            Text(
+              sync.protocol == StorageProtocol.multiFile
+                  ? 'Firmware 3.0.17–3.0.19 uses a storage format this app does not read. '
+                      'Update the pendant to 3.0.20 or later and offline audio will sync automatically.'
+                  : 'When your phone is out of range, Omi keeps recording to its own storage. '
+                      'Each time it reconnects, the app sets its clock, fetches that audio, '
+                      'transcribes it on the phone and saves each recording at the time it happened.',
+              style: muted,
+            ),
+            const SizedBox(height: 20),
+            if (sync.isRunning) ...[
+              Text(sync.status.isEmpty ? 'Working…' : sync.status),
+              const SizedBox(height: 8),
+              LinearProgressIndicator(value: sync.progress),
+              const SizedBox(height: 20),
+            ],
+            Card(
+              child: Column(
+                children: [
+                  for (final (k, v) in rows) ListTile(dense: true, title: Text(k), trailing: Text(v, style: muted)),
+                ],
+              ),
+            ),
+            if (sync.lastError.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(sync.lastError, style: const TextStyle(color: Colors.orange, fontSize: 12)),
+            ],
+            const SizedBox(height: 20),
+            ElevatedButton.icon(
+              onPressed: sync.isRunning || provider.deviceState != DeviceConnectionState.connected
+                  ? null
+                  : () => sync.onConnected(provider.bleService, deviceKey: provider.savedDeviceKey),
+              icon: const Icon(Icons.sync, size: 18),
+              label: const Text('Check now'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -365,6 +451,9 @@ class _SdCardSyncPageState extends State<SdCardSyncPage> with TickerProviderStat
       ),
       body: Consumer<AppProvider>(
         builder: (context, provider, child) {
+          if (provider.offlineSync.protocol != StorageProtocol.legacySdCard) {
+            return _buildAutoSyncView(provider);
+          }
           if (!provider.hasStorageSupport) {
             return _buildNoSupportView();
           }

@@ -10,7 +10,7 @@ import '../services/ble_service.dart';
 import '../services/database_service.dart';
 import '../services/deepgram_service.dart';
 import '../services/ai_service.dart';
-import '../services/transcript_text.dart';
+import '../services/offline_sync_service.dart';
 import '../services/settings_service.dart';
 import '../services/sherpa_service.dart';
 import '../services/whisper_service.dart';
@@ -26,6 +26,11 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   final BleService _bleService = BleService();
   final MicService _micService = MicService();
   SdCardSyncService? _sdCardSyncService;
+
+  /// Offline audio from the pendant (clock sync, fetch, transcribe).
+  final OfflineSyncService offlineSync = OfflineSyncService();
+  BleService get bleService => _bleService;
+  String get savedDeviceKey => SettingsService.savedDeviceId;
 
   // App lifecycle state
   AppLifecycleState _appLifecycleState = AppLifecycleState.resumed;
@@ -136,6 +141,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
           // Check for SD card storage support on any connection
           await _checkStorageSupport();
           _startListeningIfReady();
+          // Set the pendant's clock and fetch audio it recorded while away
+          unawaited(offlineSync.onConnected(_bleService, deviceKey: SettingsService.savedDeviceId));
         }
 
         if (state == DeviceConnectionState.disconnected) {
@@ -165,6 +172,10 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       await loadConversations();
       await loadMemories();
       await loadTasks();
+
+      // Finish any offline audio fetched earlier but not yet transcribed
+      offlineSync.configure(save: _summarizeAndSave);
+      unawaited(offlineSync.processPending(deviceKey: SettingsService.savedDeviceId));
     } catch (e) {
       debugPrint('AppProvider init error: $e');
     }
@@ -501,16 +512,31 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     _startNewConversation();
     notifyListeners();
 
-    // Generate summary and extract memories with the AI server (in background)
+    await _summarizeAndSave(conversationToSave);
+  }
+
+
+  /// Saves a finished conversation right away (so nothing is lost if the app
+  /// is closed), then, if an AI server is set up, adds title, summary,
+  /// memories and tasks and saves again. Used for live and offline audio.
+  Future<void> _summarizeAndSave(Conversation c) async {
+    if (c.title.trim().isEmpty) {
+      c.title = 'Conversation ${c.createdAt.toString().substring(0, 16)}';
+    }
+    await DatabaseService.saveConversation(c);
+    await loadConversations();
+
     if (SettingsService.hasAiServer) {
       _aiService = AiService();
 
       try {
         final result = await _aiService!.summarizeConversation(
-          conversationToSave.transcript,
+          c.transcript,
         );
-        conversationToSave.title = result['title'] ?? 'Untitled';
-        conversationToSave.summary = result['summary'] ?? '';
+        // AiService returns a placeholder title when the server is unreachable
+        final title = result['title']?.toString().trim() ?? '';
+        if (title.isNotEmpty && title != 'Untitled Conversation') c.title = title;
+        c.summary = result['summary'] ?? c.summary;
 
         // Save extracted memories (with deduplication)
         final memories = result['memories'] as List<String>? ?? [];
@@ -525,7 +551,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
                 content: memoryContent.trim(),
                 category: 'fact',
                 createdAt: DateTime.now(),
-                sourceConversationId: conversationToSave.id,
+                sourceConversationId: c.id,
               );
               await DatabaseService.saveMemory(memory);
               debugPrint('Saved memory: ${memory.content}');
@@ -560,7 +586,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
                   description: taskData['description']?.toString(),
                   dueDate: dueDate,
                   createdAt: DateTime.now(),
-                  sourceConversationId: conversationToSave.id,
+                  sourceConversationId: c.id,
                 );
                 await DatabaseService.saveTask(task);
 
@@ -583,19 +609,14 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         await loadTasks();
       } catch (e) {
         debugPrint('Failed to summarize: $e');
-        conversationToSave.title =
-            'Conversation ${conversationToSave.createdAt.toString().substring(0, 16)}';
+        return;
       }
-    } else {
-      conversationToSave.title =
-          'Conversation ${conversationToSave.createdAt.toString().substring(0, 16)}';
+
+      // Second save, now with title and summary
+      await DatabaseService.saveConversation(c);
+      await loadConversations();
     }
-
-    // Save to database
-    await DatabaseService.saveConversation(conversationToSave);
-    await loadConversations();
-
-    debugPrint('Saved conversation: ${conversationToSave.title}');
+    debugPrint('Saved conversation: ${c.title}');
   }
 
   /// On-device transcribers hold the sentence in progress until they detect
@@ -874,191 +895,32 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       pcmData = audioData.toList();
     }
 
-    // Transcribe using the configured transcription method
-    final transcriptionMode = SettingsService.transcriptionMode;
-    String transcript = '';
+    // Transcribe on the phone (old placeholders never produced text), with
+    // timed segments, on a background isolate.
+    final modelDir = await SherpaService().ensureModel();
+    final segments = await SherpaService.transcribeInBackground(
+      modelDir,
+      Uint8List.fromList(pcmData),
+    );
+    final transcript = segments.map((s) => s.text).join(' ');
 
-    switch (transcriptionMode) {
-      case 'whisper':
-        debugPrint('Using Whisper for local transcription');
-        transcript = await _transcribeWithWhisper(Uint8List.fromList(pcmData));
-        break;
-
-      case 'sherpa':
-        debugPrint('Using Sherpa for local transcription');
-        transcript = await _transcribeWithSherpa(Uint8List.fromList(pcmData));
-        break;
-
-      default: // cloud
-        debugPrint('Using Deepgram for transcription');
-        transcript = await _transcribeWithDeepgram(Uint8List.fromList(pcmData));
-    }
-
-    // Save as a conversation if we got a transcript
-    if (transcript.isNotEmpty) {
+    if (segments.isNotEmpty) {
+      final seconds = pcmData.length / 2 / 16000;
       final conversation = Conversation(
         id: const Uuid().v4(),
-        createdAt: DateTime.now(),
-        title: 'SD Card Recording',
-        segments: [
-          TranscriptSegment(
-            text: tidyTranscriptText(transcript),
-            speakerId: 0,
-            startTime: 0,
-            endTime: pcmData.length / 2 / 16000, // 16-bit mono PCM at 16 kHz
-          ),
-        ],
+        // Legacy firmware has no clock: assume it ended when it was synced.
+        createdAt: DateTime.now().subtract(Duration(milliseconds: (seconds * 1000).round())),
+        title: 'SD card recording (time approximate)',
+        segments: segments,
       );
-
-      // Try to summarize with the AI server
-      if (SettingsService.hasAiServer) {
-        _aiService = AiService();
-
-        try {
-          final result = await _aiService!.summarizeConversation(
-            transcript,
-          );
-          conversation.title = result['title'] ?? 'SD Card Recording';
-          conversation.summary = result['summary'] ?? '';
-
-          // Extract memories
-          final memories = result['memories'] as List<String>? ?? [];
-          for (final memoryContent in memories) {
-            if (memoryContent.trim().isNotEmpty) {
-              final hasSimilar = await DatabaseService.hasSimilarMemory(
-                memoryContent,
-              );
-              if (!hasSimilar) {
-                final memory = Memory(
-                  id: const Uuid().v4(),
-                  content: memoryContent.trim(),
-                  category: 'fact',
-                  createdAt: DateTime.now(),
-                  sourceConversationId: conversation.id,
-                );
-                await DatabaseService.saveMemory(memory);
-              }
-            }
-          }
-          await loadMemories();
-
-          // Extract tasks
-          final tasks = result['tasks'] as List? ?? [];
-          for (final taskData in tasks) {
-            if (taskData is Map && taskData['title'] != null) {
-              final title = taskData['title'].toString().trim();
-              if (title.isNotEmpty) {
-                final hasSimilar = await DatabaseService.hasSimilarTask(title);
-                if (!hasSimilar) {
-                  DateTime? dueDate;
-                  if (taskData['due_date'] != null) {
-                    try {
-                      dueDate = DateTime.parse(taskData['due_date'].toString());
-                    } catch (e) {
-                      debugPrint('Failed to parse due date');
-                    }
-                  }
-                  final task = Task(
-                    id: const Uuid().v4(),
-                    title: title,
-                    description: taskData['description']?.toString(),
-                    dueDate: dueDate,
-                    createdAt: DateTime.now(),
-                    sourceConversationId: conversation.id,
-                  );
-                  await DatabaseService.saveTask(task);
-                }
-              }
-            }
-          }
-          await loadTasks();
-        } catch (e) {
-          debugPrint('Failed to summarize SD card recording: $e');
-        }
-      }
-
-      await DatabaseService.saveConversation(conversation);
-      await loadConversations();
-
-      debugPrint(
-        'Saved SD card recording as conversation: ${conversation.title}',
-      );
+      await _summarizeAndSave(conversation);
     }
 
     return transcript;
   }
 
-  Future<String> _transcribeWithWhisper(Uint8List pcmData) async {
-    final whisper = WhisperService(modelSize: SettingsService.whisperModelSize);
 
-    try {
-      await whisper.initialize();
 
-      // Process all audio at once
-      whisper.addAudio(pcmData);
-
-      // Wait for processing
-      await Future.delayed(const Duration(seconds: 5));
-
-      whisper.stopProcessing();
-
-      // Get accumulated transcript from the service
-      // Note: The current WhisperService uses callbacks, so we'd need to modify it
-      // For now, return a placeholder
-      return 'Transcription with Whisper completed';
-    } finally {
-      whisper.dispose();
-    }
-  }
-
-  Future<String> _transcribeWithSherpa(Uint8List pcmData) async {
-    final sherpa = SherpaService();
-
-    try {
-      await sherpa.initialize();
-
-      // Process all audio
-      sherpa.addAudio(pcmData);
-
-      // Wait for processing
-      await Future.delayed(const Duration(seconds: 5));
-
-      sherpa.stopProcessing();
-
-      return 'Transcription with Sherpa completed';
-    } finally {
-      sherpa.dispose();
-    }
-  }
-
-  Future<String> _transcribeWithDeepgram(Uint8List pcmData) async {
-    if (!SettingsService.hasDeepgramKey) {
-      throw Exception('Deepgram API key not configured');
-    }
-
-    // For file transcription, we'd need to use Deepgram's file upload API
-    // instead of the streaming API
-    // This is a placeholder - the actual implementation would upload the file
-
-    // Save PCM to temporary WAV file
-    final tempDir = await getTemporaryDirectory();
-    final wavFile = File(
-      '${tempDir.path}/sdcard_audio_${DateTime.now().millisecondsSinceEpoch}.wav',
-    );
-
-    // Create WAV header
-    final header = _buildWavHeader(pcmData.length);
-    final wavData = BytesBuilder();
-    wavData.add(header);
-    wavData.add(pcmData);
-    await wavFile.writeAsBytes(wavData.toBytes());
-
-    debugPrint('Saved temporary WAV file: ${wavFile.path}');
-
-    // TODO: Implement Deepgram file upload API
-    // For now return placeholder
-    return 'Audio file saved. Cloud transcription pending.';
-  }
 
   Future<void> startAudioTest() async {
     if (_isTestingAudio) return;
