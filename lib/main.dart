@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'services/settings_service.dart';
 import 'services/backup_exclusion.dart';
+import 'services/sync_service.dart';
 import 'services/notification_service.dart'; // Added
 import 'providers/app_provider.dart';
 import 'pages/home_page.dart';
@@ -15,6 +16,9 @@ void main() async {
 
     // Keep app data out of iCloud Backup
     await BackupExclusion.apply();
+
+    // Send conversations, memories and tasks to the NAS when it's reachable
+    SyncService.instance.start();
 
     // Initialize notifications
     await NotificationService().initialize();

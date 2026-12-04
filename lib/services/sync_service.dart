@@ -1,0 +1,235 @@
+/// Sends conversations, memories and tasks to omi-sync on the NAS.
+///
+/// Changes are queued by SQLite triggers in sync_outbox (see DatabaseService),
+/// so nothing is lost if the app is killed. This worker drains that queue
+/// whenever the NAS is reachable: on start, when the app comes back to the
+/// foreground, shortly after any change, and every 5 minutes. While the pendant
+/// is streaming, the app keeps running in the background (audio + Bluetooth
+/// background modes), so the timer keeps syncing then too.
+import 'dart:async';
+import 'dart:convert';
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/widgets.dart';
+import 'package:http/http.dart' as http;
+import 'database_service.dart';
+import 'settings_service.dart';
+
+class SyncService extends ChangeNotifier with WidgetsBindingObserver {
+  SyncService._();
+  static final SyncService instance = SyncService._();
+
+  static const Duration periodic = Duration(minutes: 5);
+  static const Duration changeDebounce = Duration(seconds: 10);
+  static const Duration requestTimeout = Duration(seconds: 30);
+  static const int maxBatchItems = 100;
+  static const int maxBatchBytes = 3 * 1024 * 1024; // server accepts 5 MB
+
+  /// For tests: swap the HTTP client.
+  http.Client client = http.Client();
+
+  /// For tests: skip the connectivity plugin.
+  Future<bool> Function()? isOnWifiOverride;
+
+  Timer? _timer;
+  Timer? _debounce;
+  bool _started = false;
+  bool _syncing = false;
+  int _failures = 0;
+  DateTime? _retryAfter;
+  int _pending = 0;
+  StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
+
+  bool get isSyncing => _syncing;
+  int get pendingCount => _pending;
+  DateTime? get lastSyncAt => SettingsService.lastSyncAt;
+  String get lastError => SettingsService.lastSyncError;
+  DateTime? get retryAfter => _retryAfter;
+
+  void start() {
+    if (_started) return;
+    _started = true;
+    WidgetsBinding.instance.addObserver(this);
+    DatabaseService.onChange = _onLocalChange;
+    _timer = Timer.periodic(periodic, (_) => syncNow());
+    try {
+      _connectivitySub = Connectivity().onConnectivityChanged.listen((_) {
+        _resetBackoff();
+        syncNow();
+      });
+    } catch (e) {
+      debugPrint('Connectivity listener unavailable: $e');
+    }
+    refreshPending();
+    syncNow();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _resetBackoff();
+      syncNow();
+    }
+  }
+
+  void _onLocalChange() {
+    refreshPending();
+    _debounce?.cancel();
+    _debounce = Timer(changeDebounce, () => syncNow());
+  }
+
+  void _resetBackoff() {
+    _failures = 0;
+    _retryAfter = null;
+  }
+
+  Future<void> refreshPending() async {
+    try {
+      _pending = await DatabaseService.pendingSyncCount();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Uri _uri(String base, String path) => Uri.parse('$base$path');
+
+  Map<String, String> _headers(String token) => {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      };
+
+  /// Used by Settings → Test connection. Returns a short human-readable result.
+  Future<String> testConnection({required String url, required String token}) async {
+    if (url.isEmpty) return 'Enter the NAS address first';
+    if (token.isEmpty) return 'Enter the sync token first';
+    try {
+      final res = await client
+          .get(_uri(url, '/v1/health'), headers: _headers(token))
+          .timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) return 'Connected';
+      if (res.statusCode == 401) return 'Reached the NAS, but the token is wrong';
+      return 'NAS answered HTTP ${res.statusCode}';
+    } on TimeoutException {
+      return 'No answer from $url (is Tailscale on?)';
+    } catch (e) {
+      return 'Could not reach $url: $e';
+    }
+  }
+
+  Future<bool> _onWifi() async {
+    if (isOnWifiOverride != null) return isOnWifiOverride!();
+    final results = await Connectivity().checkConnectivity();
+    return results.contains(ConnectivityResult.wifi) || results.contains(ConnectivityResult.ethernet);
+  }
+
+  /// Drains the outbox. [manual] ignores backoff (the Sync now button).
+  /// Returns true if everything pending was sent.
+  Future<bool> syncNow({bool manual = false}) async {
+    if (_syncing) return false;
+    if (!SettingsService.syncConfigured) return false;
+    if (!manual && _retryAfter != null && DateTime.now().isBefore(_retryAfter!)) return false;
+
+    _syncing = true;
+    notifyListeners();
+    try {
+      if (SettingsService.syncWifiOnly && !await _onWifi()) {
+        if (manual) SettingsService.lastSyncError = 'Waiting for Wi-Fi (Wi-Fi only is on)';
+        return false;
+      }
+      final url = SettingsService.nasUrl;
+      final token = SettingsService.syncToken;
+      var invalid = 0;
+
+      // Bounded so a server that keeps accepting nothing can't loop forever.
+      for (var round = 0; round < 1000; round++) {
+        final entries = await DatabaseService.pendingSync(limit: maxBatchItems);
+        if (entries.isEmpty) break;
+
+        final items = <Map<String, dynamic>>[];
+        final sent = <OutboxEntry>[];
+        var bytes = 0;
+        for (final e in entries) {
+          final record = e.deleted ? null : await DatabaseService.syncRecord(e.entity, e.entityId);
+          final item = <String, dynamic>{
+            'type': e.entity,
+            'id': e.entityId,
+            'seq': e.seq,
+            'deleted': record == null,
+            if (record != null) 'record': record,
+          };
+          final size = utf8.encode(jsonEncode(item)).length;
+          if (sent.isNotEmpty && bytes + size > maxBatchBytes) break;
+          bytes += size;
+          items.add(item);
+          sent.add(e);
+        }
+
+        final res = await client
+            .post(
+              _uri(url, '/v1/sync'),
+              headers: _headers(token),
+              body: jsonEncode({'device_id': SettingsService.syncDeviceId, 'items': items}),
+            )
+            .timeout(requestTimeout);
+        if (res.statusCode == 401) throw const SyncException('NAS rejected the token');
+        if (res.statusCode != 200) throw SyncException('NAS answered HTTP ${res.statusCode}');
+
+        final results = (jsonDecode(res.body)['results'] as List).cast<Map<String, dynamic>>();
+        // applied / stale are done; invalid would fail forever, so drop it too
+        // but report it. Only entries the server answered for are cleared.
+        final answered = <String>{};
+        for (final r in results) {
+          answered.add('${r['type']}:${r['id']}:${r['seq']}');
+          if (r['status'] == 'invalid') {
+            invalid++;
+            debugPrint('NAS rejected ${r['type']} ${r['id']}: ${r['error']}');
+          }
+        }
+        final acked = sent.where((e) => answered.contains('${e.entity}:${e.entityId}:${e.seq}')).toList();
+        if (acked.isEmpty) throw const SyncException('NAS accepted nothing from the batch');
+        await DatabaseService.ackSync(acked);
+        await refreshPending();
+      }
+
+      SettingsService.lastSyncAt = DateTime.now();
+      SettingsService.lastSyncError = invalid > 0 ? '$invalid item(s) rejected by the NAS' : '';
+      _resetBackoff();
+      return true;
+    } catch (e) {
+      _failures++;
+      final minutes = [1, 2, 4, 8, 16, 30][(_failures - 1).clamp(0, 5)];
+      _retryAfter = DateTime.now().add(Duration(minutes: minutes));
+      SettingsService.lastSyncError = e is TimeoutException
+          ? 'NAS not reachable (is Tailscale on?)'
+          : e is SyncException
+              ? e.message
+              : 'Sync failed: $e';
+      debugPrint('Sync failed ($_failures), retry in ${minutes}m: $e');
+      return false;
+    } finally {
+      _syncing = false;
+      await refreshPending();
+      notifyListeners();
+    }
+  }
+
+  @visibleForTesting
+  void resetForTest() {
+    _resetBackoff();
+    _syncing = false;
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _debounce?.cancel();
+    _connectivitySub?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+}
+
+class SyncException implements Exception {
+  final String message;
+  const SyncException(this.message);
+  @override
+  String toString() => message;
+}

@@ -4,6 +4,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
 
 class SettingsService {
   static SharedPreferences? _prefs;
@@ -16,7 +17,7 @@ class SettingsService {
   );
 
   /// Keychain-backed values, cached in memory so getters stay synchronous.
-  static const _secretKeys = ['deepgram_api_key', 'ai_api_key'];
+  static const _secretKeys = ['deepgram_api_key', 'ai_api_key', 'sync_token'];
   static final Map<String, String> _secrets = {};
 
   static const String openaiBaseUrl = 'https://api.openai.com/v1';
@@ -118,6 +119,45 @@ class SettingsService {
     }
     prefs.setString('model_mirror_url', v);
   }
+
+  // NAS sync (omi-sync). Empty URL = sync off.
+  static String get nasUrl => prefs.getString('nas_url') ?? '';
+  static set nasUrl(String value) {
+    var v = value.trim();
+    while (v.endsWith('/')) {
+      v = v.substring(0, v.length - 1);
+    }
+    prefs.setString('nas_url', v);
+  }
+
+  static String get syncToken => _secret('sync_token');
+  static set syncToken(String value) => _setSecret('sync_token', value);
+
+  static bool get syncWifiOnly => prefs.getBool('sync_wifi_only') ?? false;
+  static set syncWifiOnly(bool value) => prefs.setBool('sync_wifi_only', value);
+
+  static bool get syncConfigured => nasUrl.isNotEmpty && syncToken.isNotEmpty;
+
+  /// Identifies this install to the NAS; its change counter is per install.
+  static String get syncDeviceId {
+    var id = prefs.getString('sync_device_id');
+    if (id == null || id.isEmpty) {
+      id = const Uuid().v4();
+      prefs.setString('sync_device_id', id);
+    }
+    return id;
+  }
+
+  static DateTime? get lastSyncAt {
+    final ms = prefs.getInt('last_sync_at');
+    return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
+  }
+  static set lastSyncAt(DateTime? value) => value == null
+      ? prefs.remove('last_sync_at')
+      : prefs.setInt('last_sync_at', value.millisecondsSinceEpoch);
+
+  static String get lastSyncError => prefs.getString('last_sync_error') ?? '';
+  static set lastSyncError(String value) => prefs.setString('last_sync_error', value);
 
   // Settings
   static String get language => prefs.getString('language') ?? 'en';

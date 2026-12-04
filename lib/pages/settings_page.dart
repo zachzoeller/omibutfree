@@ -11,6 +11,7 @@ import '../services/settings_service.dart';
 import '../services/database_service.dart';
 import '../services/ai_service.dart';
 import '../services/backup_exclusion.dart';
+import '../services/sync_service.dart';
 import 'device_settings_page.dart';
 import 'stats_page.dart';
 import 'sdcard_sync_page.dart';
@@ -33,6 +34,11 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _testingAi = false;
   String? _aiTestResult;
   List<String> _aiModels = [];
+  final _nasUrlController = TextEditingController();
+  final _syncTokenController = TextEditingController();
+  bool _obscureSyncToken = true;
+  bool _testingSync = false;
+  String? _syncTestResult;
 
   @override
   void initState() {
@@ -42,6 +48,9 @@ class _SettingsPageState extends State<SettingsPage> {
     _aiModelController.text = SettingsService.aiModel;
     _aiKeyController.text = SettingsService.aiApiKey;
     _modelMirrorController.text = SettingsService.modelMirrorUrl;
+    _nasUrlController.text = SettingsService.nasUrl;
+    _syncTokenController.text = SettingsService.syncToken;
+    SyncService.instance.refreshPending();
   }
 
   Future<void> _testAiServer() async {
@@ -401,6 +410,134 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           const SizedBox(height: 32),
 
+          // NAS sync (omi-sync)
+          _buildSectionHeader('NAS Sync'),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: ListenableBuilder(
+                listenable: SyncService.instance,
+                builder: (context, _) {
+                  final sync = SyncService.instance;
+                  final last = sync.lastSyncAt;
+                  final status = !SettingsService.syncConfigured
+                      ? 'Off · enter the NAS address and token'
+                      : sync.isSyncing
+                          ? 'Syncing…'
+                          : '${last == null ? 'Never synced' : 'Last synced ${_ago(last)}'} · ${sync.pendingCount} pending';
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Copies conversations, memories and tasks to your NAS over Tailscale. '
+                        'Nothing is sent anywhere else.',
+                        style: TextStyle(color: theme.colorScheme.onSurface.withOpacity(0.6), fontSize: 12),
+                      ),
+                      const SizedBox(height: 16),
+                      TextField(
+                        controller: _nasUrlController,
+                        keyboardType: TextInputType.url,
+                        autocorrect: false,
+                        decoration: const InputDecoration(
+                          labelText: 'NAS address',
+                          hintText: 'http://nas.your-tailnet.ts.net:8099',
+                        ),
+                        onChanged: (value) {
+                          SettingsService.nasUrl = value;
+                          setState(() => _syncTestResult = null);
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _syncTokenController,
+                        obscureText: _obscureSyncToken,
+                        autocorrect: false,
+                        decoration: InputDecoration(
+                          labelText: 'Sync token',
+                          suffixIcon: IconButton(
+                            icon: Icon(_obscureSyncToken ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                            onPressed: () => setState(() => _obscureSyncToken = !_obscureSyncToken),
+                          ),
+                        ),
+                        onChanged: (value) {
+                          SettingsService.syncToken = value;
+                          setState(() => _syncTestResult = null);
+                        },
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Wi-Fi only'),
+                        subtitle: Text('Skip syncing on cellular',
+                            style: TextStyle(color: theme.colorScheme.onSurface.withOpacity(0.6), fontSize: 12)),
+                        value: SettingsService.syncWifiOnly,
+                        onChanged: (v) => setState(() => SettingsService.syncWifiOnly = v),
+                        activeColor: const Color(0xFF6C5CE7),
+                      ),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          Icon(
+                            sync.lastError.isNotEmpty && SettingsService.syncConfigured
+                                ? Icons.error_outline
+                                : Icons.cloud_done_outlined,
+                            size: 18,
+                            color: sync.lastError.isNotEmpty && SettingsService.syncConfigured
+                                ? Colors.orange
+                                : theme.colorScheme.onSurface.withOpacity(0.6),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(child: Text(status, style: const TextStyle(fontSize: 13))),
+                        ],
+                      ),
+                      if (sync.lastError.isNotEmpty && SettingsService.syncConfigured) ...[
+                        const SizedBox(height: 4),
+                        Text(sync.lastError, style: const TextStyle(color: Colors.orange, fontSize: 12)),
+                      ],
+                      if (_syncTestResult != null) ...[
+                        const SizedBox(height: 4),
+                        Text(_syncTestResult!,
+                            style: TextStyle(color: theme.colorScheme.onSurface.withOpacity(0.7), fontSize: 12)),
+                      ],
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: _testingSync
+                                ? null
+                                : () async {
+                                    setState(() => _testingSync = true);
+                                    final r = await SyncService.instance.testConnection(
+                                      url: SettingsService.nasUrl,
+                                      token: SettingsService.syncToken,
+                                    );
+                                    if (mounted) {
+                                      setState(() {
+                                        _syncTestResult = r;
+                                        _testingSync = false;
+                                      });
+                                    }
+                                  },
+                            icon: const Icon(Icons.wifi_tethering, size: 18),
+                            label: const Text('Test'),
+                          ),
+                          const SizedBox(width: 12),
+                          ElevatedButton.icon(
+                            onPressed: !SettingsService.syncConfigured || sync.isSyncing
+                                ? null
+                                : () => SyncService.instance.syncNow(manual: true),
+                            icon: const Icon(Icons.sync, size: 18),
+                            label: const Text('Sync now'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+          const SizedBox(height: 32),
+
           // Notifications section
           _buildSectionHeader('Notifications'),
           Card(
@@ -563,6 +700,14 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  String _ago(DateTime t) {
+    final d = DateTime.now().difference(t);
+    if (d.inSeconds < 60) return 'just now';
+    if (d.inMinutes < 60) return '${d.inMinutes} min ago';
+    if (d.inHours < 24) return '${d.inHours} h ago';
+    return '${d.inDays} d ago';
+  }
+
   Widget _buildSectionHeader(String title) {
     return Padding(
       padding: const EdgeInsets.only(left: 4, bottom: 12),
@@ -611,6 +756,8 @@ class _SettingsPageState extends State<SettingsPage> {
     _aiModelController.dispose();
     _aiKeyController.dispose();
     _modelMirrorController.dispose();
+    _nasUrlController.dispose();
+    _syncTokenController.dispose();
     super.dispose();
   }
 

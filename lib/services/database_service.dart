@@ -1,13 +1,30 @@
 /// SQLite database service for local storage
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart';
 import '../models/conversation.dart';
 
+/// One pending change for the NAS: the item's latest state is read when sending.
+class OutboxEntry {
+  final String entity; // conversation | memory | task
+  final String entityId;
+  final int seq;
+  final bool deleted;
+  const OutboxEntry(this.entity, this.entityId, this.seq, this.deleted);
+}
+
 class DatabaseService {
   static Database? _database;
   static const String _dbName = 'omi_local.db';
-  static const int _dbVersion = 3; // Incremented for tasks table
+  static const int _dbVersion = 4; // 4: NAS sync outbox + triggers
+
+  /// Tests point this at a temp file or inMemoryDatabasePath.
+  @visibleForTesting
+  static String? pathOverride;
+
+  /// Called after any write to a synced table (SyncService schedules a sync).
+  static VoidCallback? onChange;
 
   static Future<Database> get database async {
     if (_database != null) return _database!;
@@ -15,9 +32,75 @@ class DatabaseService {
     return _database!;
   }
 
+  @visibleForTesting
+  static Future<void> close() async {
+    await _database?.close();
+    _database = null;
+  }
+
+  /// table name → entity type the NAS understands
+  static const Map<String, String> syncedTables = {
+    'conversations': 'conversation',
+    'memories': 'memory',
+    'tasks': 'task',
+  };
+
+  /// Every insert, update or delete on a synced table records the item in
+  /// sync_outbox with a fresh number from a counter that only goes up. One row
+  /// per item, so ten edits before the next sync send once. Triggers catch
+  /// every write path, including ones added later.
+  /// (INSERT OR REPLACE fires only the INSERT trigger: recursive_triggers is off.)
+  static Future<void> _createSyncTables(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS sync_counter (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        value INTEGER NOT NULL
+      )
+    ''');
+    await db.execute('INSERT OR IGNORE INTO sync_counter (id, value) VALUES (1, 0)');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS sync_outbox (
+        entity TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        deleted INTEGER NOT NULL,
+        PRIMARY KEY (entity, entity_id)
+      )
+    ''');
+    for (final e in syncedTables.entries) {
+      final table = e.key;
+      final entity = e.value;
+      for (final (event, row, deleted) in [('INSERT', 'NEW', 0), ('UPDATE', 'NEW', 0), ('DELETE', 'OLD', 1)]) {
+        await db.execute('''
+          CREATE TRIGGER IF NOT EXISTS sync_${table}_${event.toLowerCase()}
+          AFTER $event ON $table
+          BEGIN
+            UPDATE sync_counter SET value = value + 1 WHERE id = 1;
+            INSERT OR REPLACE INTO sync_outbox (entity, entity_id, seq, deleted)
+              VALUES ('$entity', $row.id, (SELECT value FROM sync_counter WHERE id = 1), $deleted);
+          END
+        ''');
+      }
+    }
+  }
+
+  /// Queue everything that existed before sync was added, oldest first.
+  static Future<void> _backfillOutbox(DatabaseExecutor db) async {
+    for (final e in syncedTables.entries) {
+      final rows = await db.query(e.key, columns: ['id'], orderBy: 'created_at ASC');
+      for (final row in rows) {
+        await db.execute('UPDATE sync_counter SET value = value + 1 WHERE id = 1');
+        await db.execute(
+          'INSERT OR REPLACE INTO sync_outbox (entity, entity_id, seq, deleted) '
+          'VALUES (?, ?, (SELECT value FROM sync_counter WHERE id = 1), 0)',
+          [e.value, row['id']],
+        );
+      }
+    }
+  }
+
   static Future<Database> _initDatabase() async {
-    final dbPath = await getDatabasesPath();
-    final path = join(dbPath, _dbName);
+    final path = pathOverride ?? join(await getDatabasesPath(), _dbName);
 
     return await openDatabase(
       path,
@@ -64,6 +147,7 @@ class DatabaseService {
             is_completed INTEGER NOT NULL DEFAULT 0
           )
         ''');
+        await _createSyncTables(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -90,8 +174,94 @@ class DatabaseService {
             )
           ''');
         }
+        if (oldVersion < 4) {
+          await _createSyncTables(db);
+          await _backfillOutbox(db);
+        }
       },
     );
+  }
+
+  // === NAS sync outbox ===
+
+  /// Oldest changes first.
+  static Future<List<OutboxEntry>> pendingSync({int limit = 100}) async {
+    final db = await database;
+    final rows = await db.query('sync_outbox', orderBy: 'seq ASC', limit: limit);
+    return rows
+        .map((r) => OutboxEntry(
+              r['entity'] as String,
+              r['entity_id'] as String,
+              r['seq'] as int,
+              (r['deleted'] as int) == 1,
+            ))
+        .toList();
+  }
+
+  static Future<int> pendingSyncCount() async {
+    final db = await database;
+    return Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM sync_outbox')) ?? 0;
+  }
+
+  /// Clears entries the NAS has accepted. The `seq <= ?` guard keeps any
+  /// change made while the upload was in flight queued for the next sync.
+  static Future<void> ackSync(List<OutboxEntry> sent) async {
+    if (sent.isEmpty) return;
+    final db = await database;
+    final batch = db.batch();
+    for (final e in sent) {
+      batch.delete(
+        'sync_outbox',
+        where: 'entity = ? AND entity_id = ? AND seq <= ?',
+        whereArgs: [e.entity, e.entityId, e.seq],
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  /// The item's current state in the shape the NAS expects, or null if the row
+  /// is gone (then it is sent as a delete).
+  static Future<Map<String, dynamic>?> syncRecord(String entity, String id) async {
+    final db = await database;
+    final table = syncedTables.entries.firstWhere((e) => e.value == entity).key;
+    final rows = await db.query(table, where: 'id = ?', whereArgs: [id]);
+    if (rows.isEmpty) return null;
+    final r = rows.first;
+    switch (entity) {
+      case 'conversation':
+        List<dynamic> segments = const [];
+        final raw = r['transcript'] as String?;
+        if (raw != null && raw.isNotEmpty) {
+          try {
+            segments = jsonDecode(raw) as List<dynamic>;
+          } catch (_) {}
+        }
+        return {
+          'id': r['id'],
+          'created_at': r['created_at'],
+          'title': r['title'],
+          'summary': r['summary'],
+          'segments': segments,
+        };
+      case 'memory':
+        return {
+          'id': r['id'],
+          'content': r['content'],
+          'category': r['category'],
+          'created_at': r['created_at'],
+          'source_conversation_id': r['source_conversation_id'],
+        };
+      default: // task
+        return {
+          'id': r['id'],
+          'title': r['title'],
+          'description': r['description'],
+          'due_date': r['due_date'],
+          'created_at': r['created_at'],
+          'source_conversation_id': r['source_conversation_id'],
+          'is_completed': (r['is_completed'] as int? ?? 0) == 1,
+        };
+    }
   }
 
   // Conversation CRUD operations
@@ -109,6 +279,7 @@ class DatabaseService {
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+    onChange?.call();
   }
 
   static Future<List<Conversation>> getConversations({int limit = 50}) async {
@@ -135,6 +306,7 @@ class DatabaseService {
   static Future<void> deleteConversation(String id) async {
     final db = await database;
     await db.delete('conversations', where: 'id = ?', whereArgs: [id]);
+    onChange?.call();
   }
 
   static Future<String> getAllConversationsContext({int limit = 10}) async {
@@ -167,6 +339,7 @@ ${c.transcript}
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+    onChange?.call();
   }
 
   static Future<List<Memory>> getMemories({int limit = 100}) async {
@@ -182,6 +355,7 @@ ${c.transcript}
   static Future<void> deleteMemory(String id) async {
     final db = await database;
     await db.delete('memories', where: 'id = ?', whereArgs: [id]);
+    onChange?.call();
   }
 
   /// Update memory content
@@ -193,6 +367,7 @@ ${c.transcript}
       where: 'id = ?',
       whereArgs: [id],
     );
+    onChange?.call();
   }
 
   /// Check if a similar memory already exists (for deduplication)
@@ -230,6 +405,7 @@ ${c.transcript}
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+    onChange?.call();
   }
 
   static Future<List<Task>> getTasks({int limit = 100}) async {
@@ -250,11 +426,13 @@ ${c.transcript}
       where: 'id = ?',
       whereArgs: [id],
     );
+    onChange?.call();
   }
 
   static Future<void> deleteTask(String id) async {
     final db = await database;
     await db.delete('tasks', where: 'id = ?', whereArgs: [id]);
+    onChange?.call();
   }
 
   /// Check if a similar task already exists (for deduplication)
