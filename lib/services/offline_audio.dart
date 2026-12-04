@@ -136,6 +136,10 @@ class OfflineAudioProcessor {
   /// re-run overwrites rather than duplicates.
   final Future<void> Function(String conversationId, int firstSeq, Uint8List ogg)? keepAudio;
 
+  /// Queues a piece for the Parakeet second pass, with its start offset in
+  /// the conversation.
+  final Future<void> Function(String conversationId, double offsetSeconds, List<Uint8List> frames)? refine;
+
   OfflineAudioProcessor({
     required this.decode,
     required this.transcribe,
@@ -144,6 +148,7 @@ class OfflineAudioProcessor {
     required this.deviceKey,
     this.maxGap = const Duration(minutes: 2),
     this.keepAudio,
+    this.refine,
   });
 
   /// Stable across re-fetches of the same audio (same position and start
@@ -233,6 +238,9 @@ class OfflineAudioProcessor {
       // stretches inside one too, so playback stays continuous).
       if (saved && keepAudio != null && g.frames.isNotEmpty) {
         await keepAudio!(id, g.firstSeq, OggOpusWriter.build(g.frames));
+      }
+      if (saved && refine != null && segments.isNotEmpty) {
+        await refine!(id, offset, g.frames);
       }
 
       if (i == groups.length - 1) {

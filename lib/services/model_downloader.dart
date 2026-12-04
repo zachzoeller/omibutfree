@@ -22,7 +22,59 @@ class ModelDownloader {
         'c46116994e539aa165266d96b325252728429c12535eb9d8b6a2b10f129e66b1',
     'sherpa-onnx-whisper-base':
         '911b2083efd7c0dca2ac3b358b75222660dc09fb716d64fbfc417ba6c99ff3de',
+    // Live transcription (Banafo Kroko community model, CC-BY-SA)
+    'sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06':
+        'c8676e5ff9ac2a85296e53ee0fd4d5fb1db6770e7a7647166eeafe349ade6834',
+    // Second pass on saved audio (NVIDIA Parakeet TDT 0.6B v2, CC-BY-4.0)
+    'sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8':
+        '6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714',
   };
+
+  /// Single files (not archives), same release page.
+  static const Map<String, String> sha256ByFile = {
+    // Silero VAD (MIT): finds the speech in a recording for the second pass
+    'silero_vad.onnx': '9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6',
+  };
+
+  /// Downloads one pinned file to [dest] (verified, then renamed into place).
+  /// Concurrent calls for the same file share one download.
+  static Future<void> downloadFile(String name, String dest) {
+    final running = _inFlight[dest];
+    if (running != null) return running;
+    final f = _downloadFile(name, dest).whenComplete(() => _inFlight.remove(dest));
+    _inFlight[dest] = f;
+    return f;
+  }
+
+  static Future<void> _downloadFile(String name, String dest) async {
+    final expected = sha256ByFile[name];
+    if (expected == null) throw Exception('No pinned checksum for $name');
+    final mirror = SettingsService.modelMirrorUrl;
+    final url = '${mirror.isEmpty ? githubBase : mirror}/$name';
+    final part = File('$dest.part');
+    part.parent.createSync(recursive: true);
+    final client = http.Client();
+    try {
+      final res = await client.send(http.Request('GET', Uri.parse(url)));
+      if (res.statusCode != 200) throw Exception('Download of $name failed: HTTP ${res.statusCode}');
+      final sink = _DigestSink();
+      final hasher = sha256.startChunkedConversion(sink);
+      final out = part.openWrite();
+      await for (final chunk in res.stream) {
+        hasher.add(chunk);
+        out.add(chunk);
+      }
+      await out.close();
+      hasher.close();
+      if (sink.value.toString() != expected) {
+        throw Exception('Checksum mismatch for $name; not using it.');
+      }
+      await part.rename(dest);
+    } finally {
+      client.close();
+      if (part.existsSync()) part.deleteSync();
+    }
+  }
 
   static String urlFor(String modelName) {
     final mirror = SettingsService.modelMirrorUrl;

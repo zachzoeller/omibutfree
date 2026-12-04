@@ -12,6 +12,8 @@ import '../services/database_service.dart';
 import '../services/ai_service.dart';
 import '../services/backup_exclusion.dart';
 import '../services/sync_service.dart';
+import '../services/refine_service.dart';
+import '../services/parakeet_service.dart';
 import 'device_settings_page.dart';
 import 'stats_page.dart';
 import 'sdcard_sync_page.dart';
@@ -238,8 +240,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 Divider(height: 1, color: theme.dividerColor.withOpacity(0.1)),
 
                 _buildRadioTile(
-                  title: 'On phone (Sherpa-ONNX)',
-                  subtitle: 'Real-time streaming · audio stays on phone',
+                  title: 'On phone (Kroko)',
+                  subtitle: 'Real-time, punctuated · audio stays on phone',
                   value: 'sherpa',
                   groupValue: SettingsService.transcriptionMode,
                   icon: Icons.bolt_outlined,
@@ -279,6 +281,62 @@ class _SettingsPageState extends State<SettingsPage> {
           const SizedBox(height: 24),
 
 
+
+          // Second pass (Parakeet)
+          _buildSectionHeader('Better Transcripts'),
+          Card(
+            child: ListenableBuilder(
+              listenable: RefineService.instance,
+              builder: (context, _) {
+                final r = RefineService.instance;
+                return FutureBuilder<bool>(
+                  future: ParakeetService.isReady(),
+                  builder: (context, ready) {
+                    final lines = <String>[
+                      if (r.isRunning && r.status.isNotEmpty) r.status,
+                      if (!r.isRunning && r.pending > 0) '${r.pending} recording(s) waiting',
+                      if (ready.data == false) 'Parakeet model downloads on Wi-Fi when first needed (460 MB)',
+                      if (ready.data == true) 'Parakeet model ready',
+                      if (r.lastError.isNotEmpty) 'Last error: ${r.lastError}',
+                    ];
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SwitchListTile(
+                          title: const Text('Improve saved transcripts', style: TextStyle(fontWeight: FontWeight.w600)),
+                          subtitle: Text(
+                            'After a conversation ends, its audio is re-transcribed on the phone with Parakeet, '
+                            'which is far more accurate than live text. Also used for offline audio and reminders.',
+                            style: TextStyle(color: theme.colorScheme.onSurface.withOpacity(0.6), fontSize: 12),
+                          ),
+                          value: SettingsService.refineEnabled,
+                          activeColor: const Color(0xFF6C5CE7),
+                          onChanged: (v) {
+                            setState(() => SettingsService.refineEnabled = v);
+                            if (v) RefineService.instance.process();
+                          },
+                        ),
+                        if (lines.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                            child: Text(lines.join('\n'), style: const TextStyle(fontSize: 12)),
+                          ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                          child: Text(
+                            'Models: Kroko (Banafo, CC-BY-SA), Parakeet TDT 0.6B v2 (NVIDIA, CC-BY-4.0), '
+                            'Silero VAD (MIT), via sherpa-onnx (Apache-2.0).',
+                            style: TextStyle(color: theme.colorScheme.onSurface.withOpacity(0.45), fontSize: 11),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 24),
 
           // Deepgram API Key
           if (SettingsService.useDeepgram) ...[

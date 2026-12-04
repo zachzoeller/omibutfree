@@ -13,6 +13,7 @@ import 'ble_service.dart';
 import 'database_service.dart';
 import 'offline_audio.dart';
 import 'opus_decoder_service.dart';
+import 'refine_service.dart';
 import 'ring_protocol.dart';
 import 'ring_sync.dart';
 import 'settings_service.dart';
@@ -152,6 +153,7 @@ class OfflineSyncService extends ChangeNotifier {
         transcribe: (pcm) => SherpaService.transcribeInBackground(modelDir, pcm),
         save: _save!,
         load: DatabaseService.getConversation,
+        refine: (id, offset, frames) => RefineService.instance.addJob(id, offset, frames),
         keepAudio: (id, firstSeq, ogg) async {
           final up = await audioUploadDir();
           up.createSync(recursive: true);
@@ -162,6 +164,7 @@ class OfflineSyncService extends ChangeNotifier {
         },
       );
       await processor.processAll(dir, onStatus: (s) => _set(s));
+      unawaited(RefineService.instance.process());
     } finally {
       decoder.dispose();
     }

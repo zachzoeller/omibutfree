@@ -159,6 +159,10 @@ class SettingsService {
   static String get lastSyncError => prefs.getString('last_sync_error') ?? '';
   static set lastSyncError(String value) => prefs.setString('last_sync_error', value);
 
+  /// Re-transcribe saved pendant audio with Parakeet (better text).
+  static bool get refineEnabled => prefs.getBool('refine_enabled') ?? true;
+  static set refineEnabled(bool v) => prefs.setBool('refine_enabled', v);
+
   // Settings
   static String get language => prefs.getString('language') ?? 'en';
   static set language(String value) => prefs.setString('language', value);

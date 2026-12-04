@@ -24,7 +24,12 @@ class SherpaService {
   static const int sampleRate = 16000;
   
   // Model info
-  static const String modelName = 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17';
+  /// Live model: Banafo Kroko 2025 community model (CC-BY-SA). Chosen over
+  /// the 20M zipformer after a test on real pendant audio (see commit log).
+  static const String modelName = 'sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06';
+
+  /// Models this app used before; deleted to free space.
+  static const List<String> obsoleteModels = ['sherpa-onnx-streaming-zipformer-en-20M-2023-02-17'];
   
   // State for buffering
   String _lastText = '';
@@ -59,7 +64,7 @@ class SherpaService {
   /// Check if model is downloaded
   Future<bool> _isModelDownloaded() async {
     final modelDir = await _getModelDir();
-    final encoderFile = File('$modelDir/encoder-epoch-99-avg-1.onnx');
+    final encoderFile = File('$modelDir/encoder.onnx');
     return encoderFile.existsSync();
   }
 
@@ -83,9 +88,9 @@ class SherpaService {
     return sherpa.OnlineRecognizerConfig(
       model: sherpa.OnlineModelConfig(
         transducer: sherpa.OnlineTransducerModelConfig(
-          encoder: '$modelDir/encoder-epoch-99-avg-1.onnx',
-          decoder: '$modelDir/decoder-epoch-99-avg-1.onnx',
-          joiner: '$modelDir/joiner-epoch-99-avg-1.onnx',
+          encoder: '$modelDir/encoder.onnx',
+          decoder: '$modelDir/decoder.onnx',
+          joiner: '$modelDir/joiner.onnx',
         ),
         tokens: '$modelDir/tokens.txt',
         debug: false,
@@ -181,6 +186,10 @@ class SherpaService {
         // Tidy up after a download that was interrupted earlier.
         final appDir = await getApplicationDocumentsDirectory();
         await ModelDownloader.cleanLeftovers('${appDir.path}/sherpa_models');
+        for (final old in obsoleteModels) {
+          final d = Directory('${appDir.path}/sherpa_models/$old');
+          if (d.existsSync()) d.deleteSync(recursive: true);
+        }
       }
       
       final modelDir = await _getModelDir();
@@ -301,7 +310,7 @@ class SherpaService {
   /// the audio, so a stream is primed with silence at the start and padded
   /// with silence before a flush. Not counted in segment times.
   static const double leadInSeconds = 0.5;
-  static const double tailPaddingSeconds = 0.66;
+  static const double tailPaddingSeconds = 1.5; // Kroko decodes further behind the audio than the old model
 
   void _feedSilence(double seconds) {
     if (_recognizer == null || _stream == null) return;

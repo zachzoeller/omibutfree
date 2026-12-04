@@ -5,7 +5,9 @@
 /// sentence case with "I" kept capitalized; text that already has lowercase
 /// letters (Whisper, Deepgram) only gets its whitespace normalized.
 String tidyTranscriptText(String raw) {
-  final text = raw.trim().replaceAll(RegExp(r'\s+'), ' ');
+  // Models with punctuation can start a segment with the previous
+  // sentence's full stop (". And this is…").
+  final text = raw.trim().replaceAll(RegExp(r'\s+'), ' ').replaceFirst(RegExp(r'^[.,;:!?]+\s*'), '');
   if (text.isEmpty || RegExp(r'[a-z]').hasMatch(text)) return text;
 
   final lower = text.toLowerCase().replaceAllMapped(RegExp(r"\bi\b"), (_) => 'I');

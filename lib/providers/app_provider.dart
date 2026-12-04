@@ -14,6 +14,8 @@ import '../services/ai_service.dart';
 import '../services/offline_sync_service.dart';
 import '../services/reminder_alerts.dart';
 import '../services/reminder_parser.dart';
+import '../services/refine_service.dart';
+import '../services/parakeet_service.dart';
 import '../services/settings_service.dart';
 import '../services/sherpa_service.dart';
 import '../services/whisper_service.dart';
@@ -32,6 +34,10 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
   /// Offline audio from the pendant (clock sync, fetch, transcribe).
   final OfflineSyncService offlineSync = OfflineSyncService();
+
+  /// Live conversation audio, kept for the Parakeet second pass.
+  LiveAudioRecorder? _liveAudio;
+  RefineService get refine => RefineService.instance;
   BleService get bleService => _bleService;
   String get savedDeviceKey => SettingsService.savedDeviceId;
 
@@ -180,6 +186,14 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       // hear about new ones at once while running.
       _reminderPort = ReminderAlerts.listen(() => applyReminderActions());
       await applyReminderActions();
+
+      // Second pass (Parakeet) on saved audio
+      _liveAudio = LiveAudioRecorder((await RefineService.jobsDir()).path);
+      refine.configure(
+        load: DatabaseService.getConversation,
+        save: (c) => _summarizeAndSave(c, extractItems: false),
+      );
+      unawaited(refine.process());
 
       // Finish any offline audio fetched earlier but not yet transcribed
       offlineSync.configure(save: _summarizeAndSave);
@@ -452,6 +466,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   }
 
   void _startNewConversation() {
+    _liveAudio?.discard(); // no-op after a save (finish() already took it)
     _currentConversation = Conversation(
       id: const Uuid().v4(),
       createdAt: DateTime.now(),
@@ -526,19 +541,22 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     // Copy data before resetting
     final conversationToSave = _currentConversation!;
     conversationToSave.segments = List.from(_liveSegments);
+    // Its audio becomes a second-pass job (before a new conversation starts).
+    final hasAudio = await (_liveAudio?.finish(conversationToSave.id) ?? Future.value(false));
 
     // Start new conversation immediately so listening continues
     _startNewConversation();
     notifyListeners();
 
     await _summarizeAndSave(conversationToSave);
+    if (hasAudio) unawaited(refine.process());
   }
 
 
   /// Saves a finished conversation right away (so nothing is lost if the app
   /// is closed), then, if an AI server is set up, adds title, summary,
   /// memories and tasks and saves again. Used for live and offline audio.
-  Future<void> _summarizeAndSave(Conversation c) async {
+  Future<void> _summarizeAndSave(Conversation c, {bool extractItems = true}) async {
     if (c.title.trim().isEmpty) {
       c.title = 'Conversation ${c.createdAt.toString().substring(0, 16)}';
     }
@@ -557,8 +575,9 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         if (title.isNotEmpty && title != 'Untitled Conversation') c.title = title;
         c.summary = result['summary'] ?? c.summary;
 
-        // Save extracted memories (with deduplication)
-        final memories = result['memories'] as List<String>? ?? [];
+        // Second-pass refinements only update title and summary: memories and
+        // tasks were extracted on the first save (avoids duplicate reminders).
+        final memories = extractItems ? (result['memories'] as List<String>? ?? []) : <String>[];
         for (final memoryContent in memories) {
           if (memoryContent.trim().isNotEmpty) {
             final hasSimilar = await DatabaseService.hasSimilarMemory(
@@ -582,7 +601,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         await loadMemories();
 
         // Save extracted tasks (with deduplication)
-        final tasks = result['tasks'] as List? ?? [];
+        final tasks = extractItems ? (result['tasks'] as List? ?? []) : [];
         for (final taskData in tasks) {
           if (taskData is Map && taskData['title'] != null) {
             final title = taskData['title'].toString().trim();
@@ -638,6 +657,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   bool _isReminderCaptureActive = false;
   bool get isReminderCaptureActive => _isReminderCaptureActive;
   String _reminderTranscript = '';
+  List<Uint8List> _reminderFrames = [];
   Timer? _reminderMaxTimer;
   Timer? _reminderQuietTimer;
 
@@ -646,6 +666,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     // Words already being spoken belong to the conversation, not the reminder.
     _flushTranscribers();
     _reminderTranscript = '';
+    _reminderFrames = [];
     _isReminderCaptureActive = true;
     HapticFeedback.mediumImpact();
     _bleService.triggerHaptic(2); // "listening"
@@ -669,8 +690,29 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     _isReminderCaptureActive = false;
     notifyListeners();
 
-    final spoken = _reminderTranscript.trim();
+    var spoken = _reminderTranscript.trim();
     _reminderTranscript = '';
+    final frames = _reminderFrames;
+    _reminderFrames = [];
+    // Parakeet hears the clip far better than the live model ("set a
+    // reminder" came out as "said our minder"); a few seconds, if ready.
+    if (frames.isNotEmpty && await ParakeetService.isReady()) {
+      try {
+        final decoder = OpusDecoderService();
+        await decoder.initialize();
+        final pcm = BytesBuilder(copy: false);
+        for (final f in frames) {
+          final p = decoder.decode(f);
+          if (p != null) pcm.add(p);
+        }
+        decoder.dispose();
+        final better = await ParakeetService.transcribeClipInBackground(pcm.takeBytes())
+            .timeout(const Duration(seconds: 20));
+        if (better.trim().isNotEmpty) spoken = better.trim();
+      } catch (e) {
+        debugPrint('Reminder second pass failed, using live text: $e');
+      }
+    }
     if (spoken.isEmpty) {
       _bleService.triggerHaptic(1);
       NotificationService().showNotification('Reminder', "Didn't catch a reminder. Double-tap and try again.");
@@ -727,6 +769,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     if (_hasActiveConversation && _liveSegments.isNotEmpty) {
       await _saveCurrentConversation();
     }
+    _liveAudio?.discard(); // anything not saved above isn't kept
 
     await _audioSubscription?.cancel();
     _audioSubscription = null;
@@ -1237,6 +1280,18 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     if (audioData.length <= 3) return;
     final trimmedAudio = audioData.sublist(3);
 
+    // Keep the Opus frames: reminder speech for its own second pass, other
+    // speech for the conversation's second pass.
+    if (_isReminderCaptureActive) {
+      _reminderFrames.add(Uint8List.fromList(trimmedAudio));
+    } else if (_liveAudio != null &&
+        SettingsService.refineEnabled &&
+        _currentConversation != null &&
+        !_isTestingAudio &&
+        !_isAiQueryProcessing) {
+      _liveAudio!.append(_currentConversation!.id, Uint8List.fromList(trimmedAudio));
+    }
+
     // BUFFER for Voice Command if active
     if (_isCollectingVoiceCommand) {
       _voiceCommandBuffer.addAll(trimmedAudio);
@@ -1341,6 +1396,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       unawaited(applyReminderActions());
       unawaited(offlineSync.processPending(deviceKey: SettingsService.savedDeviceId));
+      unawaited(refine.process());
     }
     _appLifecycleState = state;
     debugPrint('App lifecycle state: $state');

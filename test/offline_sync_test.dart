@@ -439,7 +439,7 @@ void main() {
   // Opt-in, real model: SHERPA_MODEL_DIR=… SHERPA_LIB_DIR=… flutter test test/offline_sync_test.dart
   final modelDir = Platform.environment['SHERPA_MODEL_DIR'];
   test('real model: whole-recording transcription on a background isolate', () async {
-    Uint8List pcm(String name) => Uint8List.sublistView(File('$modelDir/test_wavs/$name').readAsBytesSync(), 44);
+    Uint8List pcm(String name) => Uint8List.sublistView(File('${Platform.environment['SHERPA_WAVS'] ?? '$modelDir/test_wavs'}/$name').readAsBytesSync(), 44);
     final audio = (BytesBuilder()
           ..add(pcm('0.wav'))
           ..add(Uint8List(32000))
@@ -451,7 +451,7 @@ void main() {
       // ignore: avoid_print
       print('${s.startTime.toStringAsFixed(2)}–${s.endTime.toStringAsFixed(2)}  ${s.text}');
     }
-    final text = segments.map((s) => s.text.toLowerCase()).join(' ');
+    final text = segments.map((s) => s.text.toLowerCase().replaceAll(RegExp(r'[^a-z ]'), '')).join(' ');
     expect(text, contains('after early nightfall'));
     expect(text, contains('blessed soul in heaven'));
     expect(segments.last.endTime, closeTo(audio.length / 32000, 0.01));
