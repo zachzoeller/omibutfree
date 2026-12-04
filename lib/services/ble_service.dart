@@ -10,8 +10,8 @@ import 'ring_sync.dart';
 const String omiServiceUuid = '19b10000-e8f2-537e-4f6c-d104768a1214';
 const String audioDataStreamCharacteristicUuid = '19b10001-e8f2-537e-4f6c-d104768a1214';
 const String audioCodecCharacteristicUuid = '19b10002-e8f2-537e-4f6c-d104768a1214';
-const String batteryServiceUuid = '180f';
-const String batteryLevelCharacteristicUuid = '2a19';
+const String batteryServiceUuid = '0000180f-0000-1000-8000-00805f9b34fb';
+const String batteryLevelCharacteristicUuid = '00002a19-0000-1000-8000-00805f9b34fb';
 const String settingsServiceUuid = '19b10010-e8f2-537e-4f6c-d104768a1214';
 const String settingsDimRatioCharacteristicUuid = '19b10011-e8f2-537e-4f6c-d104768a1214';
 const String settingsMicGainCharacteristicUuid = '19b10012-e8f2-537e-4f6c-d104768a1214';
@@ -224,9 +224,9 @@ class BleService {
       
       // Find audio characteristic
       for (var service in services) {
-        if (service.uuid.toString().toLowerCase() == omiServiceUuid.toLowerCase()) {
+        if (service.uuid.str128 == omiServiceUuid.toLowerCase()) {
           for (var char in service.characteristics) {
-            if (char.uuid.toString().toLowerCase() == audioDataStreamCharacteristicUuid.toLowerCase()) {
+            if (char.uuid.str128 == audioDataStreamCharacteristicUuid.toLowerCase()) {
               _audioCharacteristic = char;
               break;
             }
@@ -242,9 +242,9 @@ class BleService {
 
       // Find and subscribe to button characteristic
       for (var service in services) {
-        if (service.uuid.toString().toLowerCase() == buttonServiceUuid.toLowerCase()) {
+        if (service.uuid.str128 == buttonServiceUuid.toLowerCase()) {
           for (var char in service.characteristics) {
-             if (char.uuid.toString().toLowerCase() == buttonTriggerCharacteristicUuid.toLowerCase()) {
+             if (char.uuid.str128 == buttonTriggerCharacteristicUuid.toLowerCase()) {
                await char.setNotifyValue(true);
                char.onValueReceived.listen((value) {
                  if (value.isNotEmpty) _buttonController.add(value);
@@ -275,9 +275,9 @@ class BleService {
     try {
       final services = await _connectedDevice!.discoverServices();
       for (var service in services) {
-        if (service.uuid.toString().toLowerCase() == settingsServiceUuid) {
+        if (service.uuid.str128 == settingsServiceUuid) {
           for (var char in service.characteristics) {
-             if (char.uuid.toString().toLowerCase() == settingsMicGainCharacteristicUuid) {
+             if (char.uuid.str128 == settingsMicGainCharacteristicUuid) {
                await char.write([gain.clamp(0, 100)]);
                debugPrint('Set Mic Gain to $gain');
                return;
@@ -296,9 +296,9 @@ class BleService {
     try {
       final services = await _connectedDevice!.discoverServices();
       for (var service in services) {
-        if (service.uuid.toString().toLowerCase() == settingsServiceUuid) {
+        if (service.uuid.str128 == settingsServiceUuid) {
           for (var char in service.characteristics) {
-             if (char.uuid.toString().toLowerCase() == settingsMicGainCharacteristicUuid) {
+             if (char.uuid.str128 == settingsMicGainCharacteristicUuid) {
                final value = await char.read();
                if (value.isNotEmpty) return value[0];
              }
@@ -317,9 +317,9 @@ class BleService {
     try {
       final services = await _connectedDevice!.discoverServices();
       for (var service in services) {
-        if (service.uuid.toString().toLowerCase() == settingsServiceUuid) {
+        if (service.uuid.str128 == settingsServiceUuid) {
           for (var char in service.characteristics) {
-             if (char.uuid.toString().toLowerCase() == settingsDimRatioCharacteristicUuid) {
+             if (char.uuid.str128 == settingsDimRatioCharacteristicUuid) {
                await char.write([ratio.clamp(0, 100)]);
                debugPrint('Set LED Dim Ratio to $ratio');
                return;
@@ -338,9 +338,9 @@ class BleService {
     try {
       final services = await _connectedDevice!.discoverServices();
       for (var service in services) {
-        if (service.uuid.toString().toLowerCase() == settingsServiceUuid) {
+        if (service.uuid.str128 == settingsServiceUuid) {
           for (var char in service.characteristics) {
-             if (char.uuid.toString().toLowerCase() == settingsDimRatioCharacteristicUuid) {
+             if (char.uuid.str128 == settingsDimRatioCharacteristicUuid) {
                final value = await char.read();
                if (value.isNotEmpty) return value[0];
              }
@@ -360,9 +360,9 @@ class BleService {
     try {
       final services = await _connectedDevice!.discoverServices();
       for (var service in services) {
-        if (service.uuid.toString().toLowerCase() == speakerDataStreamServiceUuid) {
+        if (service.uuid.str128 == speakerDataStreamServiceUuid) {
           for (var char in service.characteristics) {
-             if (char.uuid.toString().toLowerCase() == speakerDataStreamCharacteristicUuid) {
+             if (char.uuid.str128 == speakerDataStreamCharacteristicUuid) {
                await char.write([level & 0xFF]); 
                debugPrint('Triggered Omi Haptic (Level $level)');
                return;
@@ -411,9 +411,9 @@ class BleService {
     try {
       final services = await _connectedDevice!.discoverServices();
       for (var service in services) {
-        if (service.uuid.toString().toLowerCase() == batteryServiceUuid) {
+        if (service.uuid.str128 == batteryServiceUuid) {
           for (var char in service.characteristics) {
-            if (char.uuid.toString().toLowerCase() == batteryLevelCharacteristicUuid) {
+            if (char.uuid.str128 == batteryLevelCharacteristicUuid) {
               final value = await char.read();
               if (value.isNotEmpty) {
                 return value[0];
@@ -462,9 +462,9 @@ class BleService {
     try {
       final services = await _connectedDevice!.discoverServices();
       for (var service in services) {
-        if (service.uuid.toString().toLowerCase() == deviceInformationServiceUuid) {
+        if (service.uuid.str128 == deviceInformationServiceUuid) {
            for (var char in service.characteristics) {
-             final uuid = char.uuid.toString().toLowerCase();
+             final uuid = char.uuid.str128;
              if (uuid == modelNumberCharacteristicUuid) {
                final val = await char.read();
                if (val.isNotEmpty) deviceInfo['Model'] = String.fromCharCodes(val);
@@ -496,9 +496,9 @@ class BleService {
     try {
       final services = await _connectedDevice!.discoverServices();
       for (var service in services) {
-        if (service.uuid.toString().toLowerCase() == omiServiceUuid.toLowerCase()) {
+        if (service.uuid.str128 == omiServiceUuid.toLowerCase()) {
           for (var char in service.characteristics) {
-            if (char.uuid.toString().toLowerCase() == audioCodecCharacteristicUuid.toLowerCase()) {
+            if (char.uuid.str128 == audioCodecCharacteristicUuid.toLowerCase()) {
               final codecValue = await char.read();
               if (codecValue.isNotEmpty) {
                 final codecId = codecValue[0];
@@ -536,11 +536,11 @@ class BleService {
       }
       
       for (var service in services) {
-        if (service.uuid.toString().toLowerCase() == storageDataStreamServiceUuid.toLowerCase()) {
+        if (service.uuid.str128 == storageDataStreamServiceUuid.toLowerCase()) {
           debugPrint('getStorageList: Found storage service!');
           for (var char in service.characteristics) {
             debugPrint('  Characteristic: ${char.uuid}');
-            if (char.uuid.toString().toLowerCase() == storageReadControlCharacteristicUuid.toLowerCase()) {
+            if (char.uuid.str128 == storageReadControlCharacteristicUuid.toLowerCase()) {
               debugPrint('getStorageList: Found storage control characteristic, reading...');
               final storageValue = await char.read();
               debugPrint('getStorageList: Read ${storageValue.length} bytes');
@@ -588,9 +588,9 @@ class BleService {
     try {
       final services = await _connectedDevice!.discoverServices();
       for (var service in services) {
-        if (service.uuid.toString().toLowerCase() == storageDataStreamServiceUuid.toLowerCase()) {
+        if (service.uuid.str128 == storageDataStreamServiceUuid.toLowerCase()) {
           for (var char in service.characteristics) {
-            if (char.uuid.toString().toLowerCase() == storageDataStreamCharacteristicUuid.toLowerCase()) {
+            if (char.uuid.str128 == storageDataStreamCharacteristicUuid.toLowerCase()) {
               debugPrint('Writing to storage: file=$fileNum, cmd=$command, offset=$offset');
               
               var offsetBytes = [
@@ -631,9 +631,9 @@ class BleService {
     try {
       final services = await _connectedDevice!.discoverServices();
       for (var service in services) {
-        if (service.uuid.toString().toLowerCase() == storageDataStreamServiceUuid.toLowerCase()) {
+        if (service.uuid.str128 == storageDataStreamServiceUuid.toLowerCase()) {
           for (var char in service.characteristics) {
-            if (char.uuid.toString().toLowerCase() == storageDataStreamCharacteristicUuid.toLowerCase()) {
+            if (char.uuid.str128 == storageDataStreamCharacteristicUuid.toLowerCase()) {
               _storageCharacteristic = char;
               await char.setNotifyValue(true);
               _storageSubscription = char.onValueReceived.listen((value) {
@@ -682,9 +682,9 @@ class BleService {
         ? _connectedDevice!.servicesList
         : await _connectedDevice!.discoverServices();
     for (final s in services) {
-      if (s.uuid.toString().toLowerCase() != serviceUuid) continue;
+      if (s.uuid.str128 != serviceUuid) continue;
       for (final c in s.characteristics) {
-        if (c.uuid.toString().toLowerCase() == charUuid) return c;
+        if (c.uuid.str128 == charUuid) return c;
       }
     }
     return null;

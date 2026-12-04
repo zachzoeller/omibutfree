@@ -377,7 +377,7 @@ class _SdCardSyncPageState extends State<SdCardSyncPage> with TickerProviderStat
           case StorageProtocol.multiFile:
             headline = 'Update your Omi firmware';
           default:
-            headline = 'Connect your Omi';
+            headline = sync.clockSet == null ? 'Connect your Omi' : "Couldn't read the firmware version";
         }
         String clock;
         if (sync.clockSet == null) {
