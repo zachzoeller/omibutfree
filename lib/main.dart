@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'services/settings_service.dart';
+import 'services/backup_exclusion.dart';
 import 'services/notification_service.dart'; // Added
 import 'providers/app_provider.dart';
 import 'pages/home_page.dart';
@@ -11,6 +12,9 @@ void main() async {
   try {
     // Initialize settings
     await SettingsService.init();
+
+    // Keep app data out of iCloud Backup
+    await BackupExclusion.apply();
 
     // Initialize notifications
     await NotificationService().initialize();

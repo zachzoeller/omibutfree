@@ -1,11 +1,82 @@
-/// Settings service for storing API keys locally
+/// Settings service. Plain settings live in SharedPreferences; secrets
+/// (API keys, sync token) live in the iOS Keychain, readable only on this
+/// device and never included in iCloud or iTunes backups.
+import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class SettingsService {
   static SharedPreferences? _prefs;
 
+  static const _secure = FlutterSecureStorage(
+    iOptions: IOSOptions(
+      accessibility: KeychainAccessibility.first_unlock_this_device,
+      synchronizable: false,
+    ),
+  );
+
+  /// Keychain-backed values, cached in memory so getters stay synchronous.
+  static const _secretKeys = ['deepgram_api_key', 'ai_api_key'];
+  static final Map<String, String> _secrets = {};
+
+  static const String openaiBaseUrl = 'https://api.openai.com/v1';
+
   static Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
+    await _migrateLegacySettings();
+    for (final key in _secretKeys) {
+      try {
+        final value = await _secure.read(key: key);
+        if (value != null) _secrets[key] = value;
+      } catch (e) {
+        debugPrint('Keychain read failed for $key: $e');
+      }
+    }
+  }
+
+  /// Earlier versions kept API keys in SharedPreferences (a plain plist that
+  /// iOS backs up) and always talked to OpenAI. Move keys to the Keychain and
+  /// keep an existing OpenAI setup working by pointing the AI server at it.
+  static Future<void> _migrateLegacySettings() async {
+    final p = prefs;
+    final legacyDeepgram = p.getString('deepgram_api_key');
+    if (legacyDeepgram != null && await _moveToKeychain('deepgram_api_key', legacyDeepgram)) {
+      await p.remove('deepgram_api_key');
+    }
+    final legacyOpenai = p.getString('openai_api_key');
+    if (legacyOpenai != null) {
+      if (legacyOpenai.isNotEmpty && (p.getString('ai_base_url') ?? '').isEmpty) {
+        await p.setString('ai_base_url', openaiBaseUrl);
+        await p.setString('ai_model', p.getString('openai_model') ?? 'gpt-4.1-mini');
+      }
+      if (await _moveToKeychain('ai_api_key', legacyOpenai)) {
+        await p.remove('openai_api_key');
+      }
+    }
+    await p.remove('openai_model');
+    await p.remove('icloud_backup_enabled');
+  }
+
+  /// Only drop the plaintext copy once the Keychain write has succeeded.
+  static Future<bool> _moveToKeychain(String key, String value) async {
+    if (value.isEmpty) return true;
+    try {
+      await _secure.write(key: key, value: value);
+      return true;
+    } catch (e) {
+      debugPrint('Keychain migration failed for $key, keeping old value: $e');
+      _secrets[key] = value;
+      return false;
+    }
+  }
+
+  static String _secret(String key) => _secrets[key] ?? '';
+
+  static void _setSecret(String key, String value) {
+    final v = value.trim();
+    _secrets[key] = v;
+    final write = v.isEmpty ? _secure.delete(key: key) : _secure.write(key: key, value: v);
+    write.catchError((Object e) => debugPrint('Keychain write failed for $key: $e'));
   }
 
   static SharedPreferences get prefs {
@@ -15,22 +86,46 @@ class SettingsService {
     return _prefs!;
   }
 
-  // API Keys
-  static String get deepgramApiKey => prefs.getString('deepgram_api_key') ?? '';
-  static set deepgramApiKey(String value) => prefs.setString('deepgram_api_key', value);
+  // API Keys (Keychain)
+  static String get deepgramApiKey => _secret('deepgram_api_key');
+  static set deepgramApiKey(String value) => _setSecret('deepgram_api_key', value);
 
-  static String get openaiApiKey => prefs.getString('openai_api_key') ?? '';
-  static set openaiApiKey(String value) => prefs.setString('openai_api_key', value);
+  // AI server: any OpenAI-compatible /chat/completions endpoint (Ollama,
+  // LM Studio, llama.cpp, OpenAI...). Empty base URL = AI features off.
+  static String get aiBaseUrl => prefs.getString('ai_base_url') ?? '';
+  static set aiBaseUrl(String value) {
+    var v = value.trim();
+    while (v.endsWith('/')) {
+      v = v.substring(0, v.length - 1);
+    }
+    prefs.setString('ai_base_url', v);
+  }
+
+  static String get aiModel => prefs.getString('ai_model') ?? '';
+  static set aiModel(String value) => prefs.setString('ai_model', value.trim());
+
+  /// Optional: Ollama needs no key; OpenAI and some proxies do.
+  static String get aiApiKey => _secret('ai_api_key');
+  static set aiApiKey(String value) => _setSecret('ai_api_key', value);
+
+  // Speech model downloads. Empty = the sherpa-onnx GitHub releases page.
+  // Set to e.g. http://nas:8080/asr-models to serve the same files yourself.
+  static String get modelMirrorUrl => prefs.getString('model_mirror_url') ?? '';
+  static set modelMirrorUrl(String value) {
+    var v = value.trim();
+    while (v.endsWith('/')) {
+      v = v.substring(0, v.length - 1);
+    }
+    prefs.setString('model_mirror_url', v);
+  }
 
   // Settings
   static String get language => prefs.getString('language') ?? 'en';
   static set language(String value) => prefs.setString('language', value);
 
-  static String get openaiModel => prefs.getString('openai_model') ?? 'gpt-4.1-mini';
-  static set openaiModel(String value) => prefs.setString('openai_model', value);
-  
-  // Transcription mode: 'cloud' (Deepgram), 'whisper', or 'sherpa'
-  static String get transcriptionMode => prefs.getString('transcription_mode') ?? 'cloud';
+  // Transcription mode: 'sherpa' (default, on-device streaming), 'whisper'
+  // (on-device batch), or 'cloud' (Deepgram, sends audio off the phone)
+  static String get transcriptionMode => prefs.getString('transcription_mode') ?? 'sherpa';
   static set transcriptionMode(String value) => prefs.setString('transcription_mode', value);
   
   // Whisper model size: 'tiny' or 'base'
@@ -63,8 +158,10 @@ class SettingsService {
   }
 
   // Helper
-  static bool get hasApiKeys => (deepgramApiKey.isNotEmpty || useLocalTranscription) && openaiApiKey.isNotEmpty;
-  static bool get hasOpenAIKey => openaiApiKey.isNotEmpty;
+  /// Recording only needs a working transcription engine.
+  static bool get canRecord => useLocalTranscription || hasDeepgramKey;
+  /// Summaries, memories, tasks, chat and Hold-to-Ask need an AI server.
+  static bool get hasAiServer => aiBaseUrl.isNotEmpty && aiModel.isNotEmpty;
   static bool get hasDeepgramKey => deepgramApiKey.isNotEmpty;
   
   // Notification settings
@@ -79,10 +176,6 @@ class SettingsService {
   
   static bool get notifyProcessing => prefs.getBool('notify_processing') ?? true;
   static set notifyProcessing(bool value) => prefs.setBool('notify_processing', value);
-  
-  // iCloud backup
-  static bool get icloudBackupEnabled => prefs.getBool('icloud_backup_enabled') ?? false;
-  static set icloudBackupEnabled(bool value) => prefs.setBool('icloud_backup_enabled', value);
   
   // API Usage Tracking
   static double get deepgramMinutesUsed => prefs.getDouble('deepgram_minutes_used') ?? 0.0;
@@ -129,9 +222,10 @@ class SettingsService {
   // Cost calculations
   static double get deepgramCost => deepgramMinutesUsed * deepgramPricePerMinute;
   
+  /// Only OpenAI's own models cost anything; a local server is free.
   static double get openaiCost {
-    final model = openaiModel;
-    final pricing = openaiPricing[model] ?? {'input': 2.00, 'output': 8.00}; // Default to gpt-4.1 pricing
+    final pricing = openaiPricing[aiModel];
+    if (pricing == null) return 0;
     final inputCost = (openaiInputTokens / 1000000) * pricing['input']!;
     final outputCost = (openaiOutputTokens / 1000000) * pricing['output']!;
     return inputCost + outputCost;

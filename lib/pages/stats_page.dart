@@ -204,7 +204,7 @@ class _StatsPageState extends State<StatsPage> {
                       const Divider(),
                       _DetailRow(
                         icon: Icons.smart_toy_outlined,
-                        label: 'OpenAI (${_formatTokens(SettingsService.openaiInputTokens + SettingsService.openaiOutputTokens)} tokens)',
+                        label: 'AI server (${_formatTokens(SettingsService.openaiInputTokens + SettingsService.openaiOutputTokens)} tokens)',
                         value: '\$${SettingsService.openaiCost.toStringAsFixed(4)}',
                       ),
                       const Divider(),
@@ -215,7 +215,7 @@ class _StatsPageState extends State<StatsPage> {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        'Model: ${SettingsService.openaiModel}',
+                        'Model: ${SettingsService.aiModel.isEmpty ? "none" : SettingsService.aiModel}',
                         style: TextStyle(fontSize: 11, color: Colors.grey.shade500),
                       ),
                     ],
@@ -249,7 +249,7 @@ class _StatsPageState extends State<StatsPage> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Reset All Statistics?'),
-        content: const Text('This will reset all API usage tracking (Deepgram minutes, OpenAI tokens, and estimated costs). This cannot be undone.'),
+        content: const Text('This will reset all API usage tracking (Deepgram minutes, AI tokens, and estimated costs). This cannot be undone.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),

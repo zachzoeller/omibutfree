@@ -73,6 +73,8 @@ dependencies:
   awesome_notifications: ^0.10.1
   share_plus: ^10.1.4
   path_provider: ^2.1.1
+  flutter_secure_storage: ^10.3.4
+  crypto: ^3.0.8
 
 dev_dependencies:
   flutter_test:

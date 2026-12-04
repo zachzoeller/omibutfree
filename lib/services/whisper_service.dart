@@ -6,9 +6,8 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 import 'package:path_provider/path_provider.dart';
-import 'package:http/http.dart' as http;
-import 'package:archive/archive.dart';
 import '../models/conversation.dart';
+import 'model_downloader.dart';
 
 class WhisperService {
   sherpa.OfflineRecognizer? _recognizer;
@@ -25,7 +24,6 @@ class WhisperService {
   final String modelSize; // 'tiny' or 'base'
   
   String get modelName => 'sherpa-onnx-whisper-$modelSize';
-  String get modelUrl => 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$modelName.tar.bz2';
   
   // Audio buffer for batch processing
   List<double> _audioBuffer = [];
@@ -54,56 +52,13 @@ class WhisperService {
     return encoderFile.existsSync();
   }
 
-  /// Download and extract the model
+  /// Download (from GitHub or the configured mirror), verify and extract
   Future<void> _downloadModel() async {
-    debugPrint('Downloading Whisper $modelSize model...');
-    
-    try {
-      final modelDir = await _getModelDir();
-      final modelDirPath = Directory(modelDir);
-      if (!modelDirPath.existsSync()) {
-        modelDirPath.createSync(recursive: true);
-      }
-      
-      // Download tar.bz2 file
-      debugPrint('Downloading from: $modelUrl');
-      final response = await http.get(Uri.parse(modelUrl));
-      if (response.statusCode != 200) {
-        throw Exception('Failed to download model: ${response.statusCode}');
-      }
-      
-      debugPrint('Whisper model downloaded, extracting...');
-      
-      // Save and extract
-      final archivePath = '$modelDir/model.tar.bz2';
-      await File(archivePath).writeAsBytes(response.bodyBytes);
-      
-      // Extract using bzip2 + tar
-      final bytes = await File(archivePath).readAsBytes();
-      final bz2Decoded = BZip2Decoder().decodeBytes(bytes);
-      final archive = TarDecoder().decodeBytes(bz2Decoded);
-      
-      for (final file in archive) {
-        final filename = file.name;
-        if (file.isFile) {
-          // Remove the top-level directory from path
-          final relativePath = filename.split('/').skip(1).join('/');
-          if (relativePath.isNotEmpty) {
-            final outFile = File('$modelDir/$relativePath');
-            outFile.createSync(recursive: true);
-            outFile.writeAsBytesSync(file.content as List<int>);
-          }
-        }
-      }
-      
-      // Cleanup archive
-      await File(archivePath).delete();
-      debugPrint('Whisper model extraction complete');
-      
-    } catch (e) {
-      debugPrint('Whisper model download error: $e');
-      rethrow;
-    }
+    final appDir = await getApplicationDocumentsDirectory();
+    await ModelDownloader.download(
+      modelName: modelName,
+      modelsRoot: '${appDir.path}/whisper_models',
+    );
   }
 
   /// Initialize Whisper with offline ASR model

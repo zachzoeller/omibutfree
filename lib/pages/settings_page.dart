@@ -9,6 +9,8 @@ import '../providers/app_provider.dart';
 import '../services/ble_service.dart';
 import '../services/settings_service.dart';
 import '../services/database_service.dart';
+import '../services/ai_service.dart';
+import '../services/backup_exclusion.dart';
 import 'device_settings_page.dart';
 import 'stats_page.dart';
 import 'sdcard_sync_page.dart';
@@ -22,18 +24,54 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   final _deepgramController = TextEditingController();
-  final _openaiController = TextEditingController();
+  final _aiUrlController = TextEditingController();
+  final _aiModelController = TextEditingController();
+  final _aiKeyController = TextEditingController();
+  final _modelMirrorController = TextEditingController();
   bool _obscureDeepgram = true;
-  bool _obscureOpenai = true;
+  bool _obscureAiKey = true;
+  bool _testingAi = false;
+  String? _aiTestResult;
+  List<String> _aiModels = [];
 
   @override
   void initState() {
     super.initState();
     _deepgramController.text = SettingsService.deepgramApiKey;
-    _openaiController.text = SettingsService.openaiApiKey;
+    _aiUrlController.text = SettingsService.aiBaseUrl;
+    _aiModelController.text = SettingsService.aiModel;
+    _aiKeyController.text = SettingsService.aiApiKey;
+    _modelMirrorController.text = SettingsService.modelMirrorUrl;
   }
 
-  @override
+  Future<void> _testAiServer() async {
+    final url = SettingsService.aiBaseUrl;
+    if (url.isEmpty) {
+      setState(() => _aiTestResult = 'Enter a server address first');
+      return;
+    }
+    setState(() {
+      _testingAi = true;
+      _aiTestResult = null;
+    });
+    try {
+      final models = await AiService.listModels(baseUrl: url, apiKey: SettingsService.aiApiKey);
+      setState(() {
+        _aiModels = models;
+        _aiTestResult = models.isEmpty
+            ? 'Connected, but the server lists no models'
+            : 'Connected · ${models.length} model${models.length == 1 ? '' : 's'} available';
+      });
+    } catch (e) {
+      setState(() {
+        _aiModels = [];
+        _aiTestResult = 'Could not reach $url/models ($e)';
+      });
+    } finally {
+      if (mounted) setState(() => _testingAi = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -146,7 +184,7 @@ class _SettingsPageState extends State<SettingsPage> {
               children: [
                 _buildRadioTile(
                   title: 'Cloud (Deepgram)',
-                  subtitle: 'Best quality, requires API key',
+                  subtitle: 'Sends your audio to Deepgram · needs API key',
                   value: 'cloud',
                   groupValue: SettingsService.transcriptionMode,
                   icon: Icons.cloud_outlined,
@@ -155,8 +193,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 Divider(height: 1, color: theme.dividerColor.withOpacity(0.1)),
 
                 _buildRadioTile(
-                  title: 'Local (Whisper)',
-                  subtitle: 'OpenAI Whisper, high accuracy',
+                  title: 'On phone (Whisper)',
+                  subtitle: 'Batch, higher accuracy · audio stays on phone',
                   value: 'whisper',
                   groupValue: SettingsService.transcriptionMode,
                   icon: Icons.record_voice_over_outlined,
@@ -191,13 +229,41 @@ class _SettingsPageState extends State<SettingsPage> {
                 Divider(height: 1, color: theme.dividerColor.withOpacity(0.1)),
 
                 _buildRadioTile(
-                  title: 'Local (Sherpa-ONNX)',
-                  subtitle: 'Real-time streaming ASR',
+                  title: 'On phone (Sherpa-ONNX)',
+                  subtitle: 'Real-time streaming · audio stays on phone',
                   value: 'sherpa',
                   groupValue: SettingsService.transcriptionMode,
                   icon: Icons.bolt_outlined,
                   onChanged: (value) => setState(() => SettingsService.transcriptionMode = value!),
                 ),
+                if (SettingsService.useLocalTranscription) ...[
+                  Divider(height: 1, color: theme.dividerColor.withOpacity(0.1)),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        TextField(
+                          controller: _modelMirrorController,
+                          keyboardType: TextInputType.url,
+                          autocorrect: false,
+                          decoration: const InputDecoration(
+                            labelText: 'Model download address (optional)',
+                            hintText: 'http://nas.local:8090/asr-models',
+                          ),
+                          onChanged: (value) => SettingsService.modelMirrorUrl = value,
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'Speech models download once on first use. Leave empty to use the '
+                          'sherpa-onnx GitHub releases, or point at your own copy. Every '
+                          'download is checked against a pinned SHA-256.',
+                          style: TextStyle(color: theme.colorScheme.onSurface.withOpacity(0.5), fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -242,53 +308,92 @@ class _SettingsPageState extends State<SettingsPage> {
             const SizedBox(height: 24),
           ],
 
-          // OpenAI API Key
-          _buildSectionHeader('OpenAI API Key'),
+          // AI server (OpenAI-compatible)
+          _buildSectionHeader('AI Server'),
           Card(
             child: Padding(
               padding: const EdgeInsets.all(20),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  TextField(
-                    controller: _openaiController,
-                    obscureText: _obscureOpenai,
-                    decoration: InputDecoration(
-                      hintText: 'Enter API Key',
-                      labelText: 'API Key',
-                      suffixIcon: IconButton(
-                        icon: Icon(_obscureOpenai ? Icons.visibility_outlined : Icons.visibility_off_outlined),
-                        onPressed: () => setState(() => _obscureOpenai = !_obscureOpenai),
-                      ),
-                    ),
-                    onChanged: (value) {
-                      SettingsService.openaiApiKey = value;
-                      setState(() {});
-                    },
-                  ),
-                  const SizedBox(height: 8),
                   Text(
-                    'For chat features. Get from platform.openai.com',
-                    style: TextStyle(color: theme.colorScheme.onSurface.withOpacity(0.5), fontSize: 12),
+                    'Titles, summaries, memories, tasks, chat and Hold-to-Ask. '
+                    'Any OpenAI-compatible server works, e.g. Ollama: '
+                    'http://<mac-tailscale-ip>:11434/v1. Leave empty to turn AI off; '
+                    'transcripts are only sent to the server you enter here.',
+                    style: TextStyle(color: theme.colorScheme.onSurface.withOpacity(0.6), fontSize: 12),
                   ),
                   const SizedBox(height: 16),
-                  DropdownButtonFormField<String>(
-                    value: SettingsService.openaiModel,
-                    dropdownColor: const Color(0xFF2D2D2D),
+                  TextField(
+                    controller: _aiUrlController,
+                    keyboardType: TextInputType.url,
+                    autocorrect: false,
                     decoration: const InputDecoration(
-                      labelText: 'Model',
+                      labelText: 'Server address',
+                      hintText: 'http://100.x.y.z:11434/v1',
                     ),
-                    icon: Icon(Icons.arrow_drop_down, color: theme.colorScheme.onSurface.withOpacity(0.5)),
-                    items: const [
-                      DropdownMenuItem(value: 'gpt-4.1', child: Text('GPT-4.1')),
-                      DropdownMenuItem(value: 'gpt-4.1-mini', child: Text('GPT-4.1 Mini')),
-                      DropdownMenuItem(value: 'gpt-4.1-nano', child: Text('GPT-4.1 Nano')),
-                    ],
                     onChanged: (value) {
-                      if (value != null) {
-                        setState(() => SettingsService.openaiModel = value);
-                      }
+                      SettingsService.aiBaseUrl = value;
+                      setState(() => _aiTestResult = null);
                     },
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _aiModelController,
+                    autocorrect: false,
+                    decoration: InputDecoration(
+                      labelText: 'Model',
+                      hintText: 'qwen3:8b',
+                      suffixIcon: _aiModels.isEmpty
+                          ? null
+                          : PopupMenuButton<String>(
+                              icon: const Icon(Icons.arrow_drop_down),
+                              tooltip: 'Pick a model',
+                              itemBuilder: (_) => _aiModels
+                                  .map((m) => PopupMenuItem(value: m, child: Text(m)))
+                                  .toList(),
+                              onSelected: (m) {
+                                _aiModelController.text = m;
+                                setState(() => SettingsService.aiModel = m);
+                              },
+                            ),
+                    ),
+                    onChanged: (value) => setState(() => SettingsService.aiModel = value),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _aiKeyController,
+                    obscureText: _obscureAiKey,
+                    autocorrect: false,
+                    decoration: InputDecoration(
+                      labelText: 'API key (optional)',
+                      hintText: 'Not needed for Ollama',
+                      suffixIcon: IconButton(
+                        icon: Icon(_obscureAiKey ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                        onPressed: () => setState(() => _obscureAiKey = !_obscureAiKey),
+                      ),
+                    ),
+                    onChanged: (value) => SettingsService.aiApiKey = value,
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: _testingAi ? null : _testAiServer,
+                        icon: _testingAi
+                            ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.wifi_tethering, size: 18),
+                        label: const Text('Test connection'),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          _aiTestResult ??
+                              (SettingsService.hasAiServer ? 'AI features on' : 'AI features off'),
+                          style: TextStyle(color: theme.colorScheme.onSurface.withOpacity(0.6), fontSize: 12),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -418,28 +523,24 @@ class _SettingsPageState extends State<SettingsPage> {
                   },
                 ),
                 const Divider(height: 1),
-                SwitchListTile(
-                  secondary: Container(
+                ListTile(
+                  leading: Container(
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
                       color: const Color(0xFF0984e3).withOpacity(0.1),
                       borderRadius: BorderRadius.circular(8),
                     ),
-                    child: const Icon(Icons.cloud_outlined, color: Color(0xFF0984e3)),
+                    child: Icon(
+                      BackupExclusion.allExcluded ? Icons.cloud_off_outlined : Icons.cloud_outlined,
+                      color: const Color(0xFF0984e3),
+                    ),
                   ),
                   title: const Text('iCloud Backup', style: TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: Text('Sync data across devices',
+                  subtitle: Text(
+                    BackupExclusion.allExcluded
+                        ? 'Excluded: conversations, audio and keys stay on this phone'
+                        : 'Warning: some app data may be included in device backups',
                     style: TextStyle(color: theme.colorScheme.onSurface.withOpacity(0.6), fontSize: 13)),
-                  value: SettingsService.icloudBackupEnabled,
-                  onChanged: (value) {
-                    setState(() => SettingsService.icloudBackupEnabled = value);
-                    if (value) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('iCloud backup enabled. Data will sync automatically.')),
-                      );
-                    }
-                  },
-                  activeColor: const Color(0xFF0984e3),
                 ),
               ],
             ),
@@ -506,7 +607,10 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void dispose() {
     _deepgramController.dispose();
-    _openaiController.dispose();
+    _aiUrlController.dispose();
+    _aiModelController.dispose();
+    _aiKeyController.dispose();
+    _modelMirrorController.dispose();
     super.dispose();
   }
 

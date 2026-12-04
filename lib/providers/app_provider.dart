@@ -9,7 +9,7 @@ import '../models/conversation.dart';
 import '../services/ble_service.dart';
 import '../services/database_service.dart';
 import '../services/deepgram_service.dart';
-import '../services/openai_service.dart';
+import '../services/ai_service.dart';
 import '../services/settings_service.dart';
 import '../services/sherpa_service.dart';
 import '../services/whisper_service.dart';
@@ -31,7 +31,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   DeepgramService? _deepgramService; // Transcription services
   SherpaService? _sherpaService;
   WhisperService? _whisperService;
-  OpenAIService? _openaiService;
+  AiService? _aiService;
   OpusDecoderService? _opusDecoder;
 
   // Device state
@@ -303,7 +303,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   // === Continuous Listening Methods ===
 
   Future<void> _startListeningIfReady() async {
-    if (SettingsService.hasApiKeys) {
+    if (SettingsService.canRecord) {
       await startListening();
     }
   }
@@ -500,15 +500,12 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     _startNewConversation();
     notifyListeners();
 
-    // Generate summary and extract memories with OpenAI (in background)
-    if (SettingsService.openaiApiKey.isNotEmpty) {
-      _openaiService = OpenAIService(
-        apiKey: SettingsService.openaiApiKey,
-        model: SettingsService.openaiModel,
-      );
+    // Generate summary and extract memories with the AI server (in background)
+    if (SettingsService.hasAiServer) {
+      _aiService = AiService();
 
       try {
-        final result = await _openaiService!.summarizeConversation(
+        final result = await _aiService!.summarizeConversation(
           conversationToSave.transcript,
         );
         conversationToSave.title = result['title'] ?? 'Untitled';
@@ -666,8 +663,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
   Future<void> sendChatMessage(String message) async {
     if (message.trim().isEmpty) return;
-    if (!SettingsService.hasOpenAIKey) {
-      throw Exception('Please configure OpenAI API key in settings');
+    if (!SettingsService.hasAiServer) {
+      throw Exception('Set up an AI server in Settings to use chat');
     }
 
     // Add user message
@@ -686,13 +683,10 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     final context = _buildMemoryContext();
 
     // Get AI response
-    _openaiService = OpenAIService(
-      apiKey: SettingsService.openaiApiKey,
-      model: SettingsService.openaiModel,
-    );
+    _aiService = AiService();
 
     try {
-      final response = await _openaiService!.chat(
+      final response = await _aiService!.chat(
         userMessage: message,
         conversationContext: context,
       );
@@ -904,15 +898,12 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         ],
       );
 
-      // Try to summarize with OpenAI
-      if (SettingsService.openaiApiKey.isNotEmpty) {
-        _openaiService = OpenAIService(
-          apiKey: SettingsService.openaiApiKey,
-          model: SettingsService.openaiModel,
-        );
+      // Try to summarize with the AI server
+      if (SettingsService.hasAiServer) {
+        _aiService = AiService();
 
         try {
-          final result = await _openaiService!.summarizeConversation(
+          final result = await _aiService!.summarizeConversation(
             transcript,
           );
           conversation.title = result['title'] ?? 'SD Card Recording';
@@ -1341,19 +1332,23 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       return;
     }
 
+    if (!SettingsService.hasAiServer) {
+      NotificationService().showAiResponse(
+        "Set up an AI server in Settings to use Hold-to-Ask.",
+      );
+      return;
+    }
+
     // Notify user we are processing
     if (SettingsService.notifyProcessing) {
       NotificationService().showAiResponse("Processing: $query");
     }
 
-    _openaiService = OpenAIService(
-      apiKey: SettingsService.openaiApiKey,
-      model: SettingsService.openaiModel,
-    );
+    _aiService = AiService();
 
     try {
       // Chat
-      final response = await _openaiService!.chat(
+      final response = await _aiService!.chat(
         userMessage: query,
         conversationContext:
             "You are Omi, a helpful AI wearable assistant. Your responses are on notifications, so they MUST be extremely concise. Aim for just the answer. Navigate straight to the point. No fluff.",

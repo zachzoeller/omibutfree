@@ -30,6 +30,8 @@
 	<string>Omi Local needs Bluetooth to connect to your Omi device</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>Omi Local needs Bluetooth to connect to your Omi device</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Omi Local connects to your own AI server and NAS on your home network.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Omi Local needs microphone access to record audio when not using an Omi device</string>
 	<key>UIApplicationSceneManifest</key>

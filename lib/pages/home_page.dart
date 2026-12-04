@@ -188,7 +188,7 @@ class _DeviceTabState extends State<DeviceTab> {
         const SizedBox(height: 48),
 
         // API key warning
-        if (!SettingsService.hasApiKeys) ...[
+        if (!SettingsService.canRecord) ...[
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
@@ -204,9 +204,9 @@ class _DeviceTabState extends State<DeviceTab> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text('Missing API Keys', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.orange)),
+                      const Text('Transcription not set up', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.orange)),
                       const SizedBox(height: 4),
-                      Text('Configure keys in Settings to enable transcription', 
+                      Text('Add a Deepgram key or switch to on-phone transcription in Settings', 
                         style: TextStyle(fontSize: 12, color: theme.colorScheme.onSurface.withOpacity(0.7))),
                     ],
                   ),
@@ -232,7 +232,7 @@ class _DeviceTabState extends State<DeviceTab> {
           subtitle: 'Record directly from your phone',
           icon: Icons.phone_iphone,
           color: const Color(0xFF00b894),
-          onTap: SettingsService.hasApiKeys ? () => _startPhoneMicRecording(provider) : null,
+          onTap: SettingsService.canRecord ? () => _startPhoneMicRecording(provider) : null,
         ),
       ],
     );
@@ -545,7 +545,7 @@ class _DeviceTabState extends State<DeviceTab> {
                 const SizedBox(width: 12),
                 const Expanded(child: Text('Not listening')),
                 ElevatedButton(
-                  onPressed: SettingsService.hasApiKeys
+                  onPressed: SettingsService.canRecord
                       ? () => _startListening(provider)
                       : null,
                   child: const Text('Start'),
