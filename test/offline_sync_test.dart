@@ -281,15 +281,23 @@ void main() {
       expect(groups.single.startEpoch, t0, reason: 'anchored at the first timed record');
     });
 
-    Future<(List<Conversation>, OfflineAudioProcessor)> run({bool silent = false}) async {
+    /// Every save (in order) plus the database as it ends up (id → latest).
+    final db = <String, Conversation>{};
+    setUp(db.clear);
+
+    Future<(List<Conversation>, OfflineAudioProcessor)> run({bool silent = false, bool Function(Uint8List pcm)? speech}) async {
       final saved = <Conversation>[];
       final proc = OfflineAudioProcessor(
         deviceKey: 'pendant-1',
         decode: (f) => Uint8List(16000 * 2 ~/ 10), // each frame = 100 ms of PCM
-        transcribe: (pcm) async => silent
+        transcribe: (pcm) async => silent || !(speech?.call(pcm) ?? true)
             ? []
             : [TranscriptSegment(text: 'Hello there', speakerId: 0, startTime: 0, endTime: pcm.length / 32000)],
-        save: (c) async => saved.add(c),
+        save: (c) async {
+          saved.add(c);
+          db[c.id] = c;
+        },
+        load: (id) async => db[id],
       );
       return (saved, proc);
     }
@@ -303,10 +311,74 @@ void main() {
         DateTime.fromMillisecondsSinceEpoch(t0 * 1000, isUtc: true),
         DateTime.fromMillisecondsSinceEpoch((t0 + 7200) * 1000, isUtc: true),
       ]);
-      expect(saved.first.id, OfflineAudioProcessor.conversationId('pendant-1', 0));
-      expect(saved.last.id, OfflineAudioProcessor.conversationId('pendant-1', 30));
+      expect(saved.first.id, OfflineAudioProcessor.conversationId('pendant-1', 0, t0));
+      expect(saved.last.id, OfflineAudioProcessor.conversationId('pendant-1', 30, t0 + 7200));
       expect(saved.first.segments.single.endTime, closeTo(6.0, 0.01)); // 60 frames x 100 ms
       expect(pendingRingFiles(dir), isEmpty);
+    });
+
+    test('a recording spanning several batches stays one conversation', () async {
+      // 25 records, 1 s apart, fetched 10 per batch → 3 batch files
+      await session(FakePendant(makeRing(25)), batch: 10).run();
+      expect(pendingRingFiles(dir).length, 3);
+      final (saved, proc) = await run();
+      await proc.processAll(dir);
+      expect(db.length, 1, reason: 'one conversation, not three');
+      final c = db.values.single;
+      expect(c.createdAt.toUtc(), DateTime.fromMillisecondsSinceEpoch(t0 * 1000, isUtc: true));
+      // Each batch adds a 2 s segment (20 frames x 100 ms), times keep counting
+      expect(c.segments.map((s) => s.startTime), [0, 2, 4]);
+      expect(c.segments.last.endTime, closeTo(5.0, 0.01)); // 50 frames total
+      expect(saved.length, 3, reason: 'saved after each piece, so nothing waits on the next batch');
+    });
+
+    test('a real pause at a batch boundary starts a new conversation', () async {
+      final ring = [...makeRing(10, startTs: t0), ...makeRing(10, startTs: t0 + 600)];
+      await session(FakePendant(ring), batch: 10).run();
+      final (_, proc) = await run();
+      await proc.processAll(dir);
+      expect(db.length, 2);
+    });
+
+    test('a later fetch does not glue a new recording onto an old one', () async {
+      await session(FakePendant(makeRing(10, startTs: t0)), batch: 10).run();
+      final (_, proc) = await run();
+      await proc.processAll(dir);
+      // Next day, contiguous sequence numbers, new recording
+      final p = FakePendant([...makeRing(10, startTs: t0), ...makeRing(10, startTs: t0 + 86400)], readSeq: 10);
+      await session(p, batch: 10).run();
+      await proc.processAll(dir);
+      expect(db.length, 2);
+    });
+
+    test('silence in the middle batch keeps the recording together', () async {
+      await session(FakePendant(makeRing(30)), batch: 10).run();
+      var n = 0;
+      final (_, proc) = await run(speech: (_) => n++ != 1); // second batch is silent
+      await proc.processAll(dir);
+      expect(db.length, 1);
+      expect(db.values.single.segments.map((s) => s.startTime), [0, 4]);
+    });
+
+    test('re-running a batch after a crash does not append it twice', () async {
+      await session(FakePendant(makeRing(20)), batch: 10).run();
+      final files = pendingRingFiles(dir);
+      final backup = files[1].readAsBytesSync();
+      final (_, proc) = await run();
+      await proc.processFile(files[0]);
+      final contAfterFirst = File('${dir.path}/continuation.json').readAsStringSync();
+      await proc.processFile(files[1]);
+      // Simulate a crash after saving the second piece but before its batch
+      // file and the continuation marker were updated.
+      files[1].writeAsBytesSync(backup);
+      File('${dir.path}/continuation.json').writeAsStringSync(contAfterFirst);
+      await proc.processFile(files[1]);
+      expect(db.values.single.segments.length, 2);
+    });
+
+    test('ids differ if the pendant ever reuses positions for new audio', () {
+      expect(OfflineAudioProcessor.conversationId('p', 5, t0), isNot(OfflineAudioProcessor.conversationId('p', 5, t0 + 3600)));
+      expect(OfflineAudioProcessor.conversationId('p', 5, t0), OfflineAudioProcessor.conversationId('p', 5, t0));
     });
 
     test('processing the same audio twice gives the same ids (no duplicates)', () async {

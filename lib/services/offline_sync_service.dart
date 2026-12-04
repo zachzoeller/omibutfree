@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/conversation.dart';
 import 'ble_service.dart';
+import 'database_service.dart';
 import 'offline_audio.dart';
 import 'opus_decoder_service.dart';
 import 'ring_protocol.dart';
@@ -147,6 +148,7 @@ class OfflineSyncService extends ChangeNotifier {
         decode: (Uint8List frame) => decoder.decode(frame),
         transcribe: (pcm) => SherpaService.transcribeInBackground(modelDir, pcm),
         save: _save!,
+        load: DatabaseService.getConversation,
       );
       await processor.processAll(dir, onStatus: (s) => _set(s));
     } finally {
