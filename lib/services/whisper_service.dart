@@ -8,6 +8,7 @@ import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 import 'package:path_provider/path_provider.dart';
 import '../models/conversation.dart';
 import 'model_downloader.dart';
+import 'transcript_text.dart';
 
 class WhisperService {
   sherpa.OfflineRecognizer? _recognizer;
@@ -27,6 +28,9 @@ class WhisperService {
   
   // Audio buffer for batch processing
   List<double> _audioBuffer = [];
+
+  // Samples already transcribed since processing started, for segment times
+  int _samplesProcessed = 0;
   Timer? _processTimer;
   static const Duration _processInterval = Duration(seconds: 3); // Process every 3 seconds
   
@@ -121,6 +125,7 @@ class WhisperService {
     }
     
     _audioBuffer = [];
+    _samplesProcessed = 0;
     _isProcessing = true;
     
     // Start periodic processing timer
@@ -161,17 +166,20 @@ class WhisperService {
   }
 
   /// Process the audio buffer
-  void _processBuffer() {
+  /// [force] also processes a short tail (used when flushing/stopping).
+  void _processBuffer({bool force = false}) {
     if (!_isProcessing || _recognizer == null || _audioBuffer.isEmpty) return;
     
     try {
-      // Need at least 0.5 seconds of audio to process
-      final minSamples = sampleRate ~/ 2;
+      // Need at least 0.5 seconds of audio to process (0.1 s when flushing)
+      final minSamples = force ? sampleRate ~/ 10 : sampleRate ~/ 2;
       if (_audioBuffer.length < minSamples) return;
       
       // Take the buffer and clear it
       final samples = Float32List.fromList(_audioBuffer.map((e) => e.toDouble()).toList());
       _audioBuffer = [];
+      final startSample = _samplesProcessed;
+      _samplesProcessed += samples.length;
       
       debugPrint('Processing ${samples.length} samples with Whisper...');
       
@@ -184,15 +192,16 @@ class WhisperService {
       stream.free();
       
       if (result.text.isNotEmpty) {
-        final text = result.text.trim();
+        final text = tidyTranscriptText(result.text);
+        if (text.isEmpty) return;
         debugPrint('Whisper recognized: $text');
         
-        // Emit as segment
+        // Emit as segment, timed by its place in the audio
         final segment = TranscriptSegment(
           text: text,
           speakerId: 0,
-          startTime: 0,
-          endTime: 0,
+          startTime: samplesToSeconds(startSample, sampleRate),
+          endTime: samplesToSeconds(_samplesProcessed, sampleRate),
         );
         
         onTranscript?.call([segment]);
@@ -203,15 +212,16 @@ class WhisperService {
   }
 
   /// Stop processing
+  /// Transcribes whatever audio is buffered now. Call before saving a
+  /// conversation so the last few seconds aren't lost.
+  void flush() => _processBuffer(force: true);
+
   void stopProcessing() {
     _processTimer?.cancel();
     _processTimer = null;
+    // Process any remaining audio (must run before _isProcessing goes false)
+    flush();
     _isProcessing = false;
-    
-    // Process any remaining audio
-    if (_audioBuffer.isNotEmpty) {
-      _processBuffer();
-    }
     
     debugPrint('Whisper processing stopped');
   }

@@ -8,6 +8,7 @@ import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 import 'package:path_provider/path_provider.dart';
 import '../models/conversation.dart';
 import 'model_downloader.dart';
+import 'transcript_text.dart';
 
 class SherpaService {
   sherpa.OnlineRecognizer? _recognizer;
@@ -26,6 +27,10 @@ class SherpaService {
   
   // State for buffering
   String _lastText = '';
+
+  // Audio position, in samples since processing started, for segment times
+  int _samplesFed = 0;
+  int _utteranceStartSample = 0;
   Timer? _emitTimer;
   
   SherpaService({
@@ -37,7 +42,15 @@ class SherpaService {
   bool get isProcessing => _isProcessing;
 
   /// Get the model directory path
+  /// Tests: use an unpacked model folder and a native library folder on the
+  /// Mac instead of the app's Documents and bundled library.
+  @visibleForTesting
+  static String? testModelDir;
+  @visibleForTesting
+  static String? testLibraryDir;
+
   Future<String> _getModelDir() async {
+    if (testModelDir != null) return testModelDir!;
     final appDir = await getApplicationDocumentsDirectory();
     return '${appDir.path}/sherpa_models/$modelName';
   }
@@ -69,7 +82,7 @@ class SherpaService {
       if (!await _isModelDownloaded()) {
         debugPrint('Model not found, downloading...');
         await _downloadModel();
-      } else {
+      } else if (testModelDir == null) {
         // Tidy up after a download that was interrupted earlier.
         final appDir = await getApplicationDocumentsDirectory();
         await ModelDownloader.cleanLeftovers('${appDir.path}/sherpa_models');
@@ -79,7 +92,7 @@ class SherpaService {
       debugPrint('Using model from: $modelDir');
       
       // Initialize sherpa-onnx bindings first
-      sherpa.initBindings();
+      sherpa.initBindings(testLibraryDir);
       
       // Configure the transducer model
       final transducer = sherpa.OnlineTransducerModelConfig(
@@ -121,7 +134,10 @@ class SherpaService {
     }
     
     _lastText = '';
+    _samplesFed = 0;
+    _utteranceStartSample = 0;
     _isProcessing = true;
+    _feedSilence(leadInSeconds);
     
     debugPrint('Sherpa-ONNX processing started');
   }
@@ -136,6 +152,7 @@ class SherpaService {
       
       // Feed to recognizer
       _stream!.acceptWaveform(sampleRate: sampleRate, samples: samples);
+      _samplesFed += samples.length;
       
       // Process all ready frames
       while (_recognizer!.isReady(_stream!)) {
@@ -180,17 +197,17 @@ class SherpaService {
   void _checkAndEmit() {
     if (_lastText.isEmpty) return;
     
-    final text = _lastText.trim();
+    final text = tidyTranscriptText(_lastText);
     if (text.isEmpty) return;
     
     debugPrint('Sherpa finalized: $text');
     
-    // Emit as segment
+    // Emit as segment, timed by how much audio had been fed
     final segment = TranscriptSegment(
       text: text,
       speakerId: 0,
-      startTime: 0,
-      endTime: 0,
+      startTime: samplesToSeconds(_utteranceStartSample, sampleRate),
+      endTime: samplesToSeconds(_samplesFed, sampleRate),
     );
     
     onTranscript?.call([segment]);
@@ -199,6 +216,40 @@ class SherpaService {
     if (_recognizer != null && _stream != null) {
       _recognizer!.reset(_stream!);
       _lastText = '';
+    }
+    _utteranceStartSample = _samplesFed;
+  }
+
+  /// The model drops speech in its first ~0.5 s and decodes a little behind
+  /// the audio, so a stream is primed with silence at the start and padded
+  /// with silence before a flush. Not counted in segment times.
+  static const double leadInSeconds = 0.5;
+  static const double tailPaddingSeconds = 0.66;
+
+  void _feedSilence(double seconds) {
+    if (_recognizer == null || _stream == null) return;
+    _stream!.acceptWaveform(
+      sampleRate: sampleRate,
+      samples: Float32List((sampleRate * seconds).round()),
+    );
+  }
+
+  /// Emits the utterance in progress, if any, without waiting for an
+  /// endpoint. Call before saving a conversation so the last words aren't lost.
+  void flush() {
+    if (!_isProcessing || _recognizer == null || _stream == null) return;
+    try {
+      _feedSilence(tailPaddingSeconds);
+      while (_recognizer!.isReady(_stream!)) {
+        _recognizer!.decode(_stream!);
+      }
+      final partial = _recognizer!.getResult(_stream!).text;
+      if (partial.trim().isNotEmpty) {
+        _lastText = partial;
+        _checkAndEmit();
+      }
+    } catch (e) {
+      debugPrint('Sherpa flush error: $e');
     }
   }
 

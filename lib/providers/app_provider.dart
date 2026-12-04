@@ -10,6 +10,7 @@ import '../services/ble_service.dart';
 import '../services/database_service.dart';
 import '../services/deepgram_service.dart';
 import '../services/ai_service.dart';
+import '../services/transcript_text.dart';
 import '../services/settings_service.dart';
 import '../services/sherpa_service.dart';
 import '../services/whisper_service.dart';
@@ -597,8 +598,16 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     debugPrint('Saved conversation: ${conversationToSave.title}');
   }
 
+  /// On-device transcribers hold the sentence in progress until they detect
+  /// its end; hand it over now (it arrives via _onTranscriptReceived).
+  void _flushTranscribers() {
+    _sherpaService?.flush();
+    _whisperService?.flush();
+  }
+
   /// Manually save current conversation without waiting for silence
   Future<void> manualSaveConversation() async {
+    _flushTranscribers();
     if (_liveSegments.isNotEmpty) {
       await _saveCurrentConversation();
     }
@@ -609,6 +618,9 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     if (!_isListening) return;
 
     _cancelSilenceTimer();
+
+    // Get the words still being transcribed into this conversation first
+    _flushTranscribers();
 
     // Save any pending conversation
     if (_hasActiveConversation && _liveSegments.isNotEmpty) {
@@ -890,10 +902,10 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         title: 'SD Card Recording',
         segments: [
           TranscriptSegment(
-            text: transcript,
+            text: tidyTranscriptText(transcript),
             speakerId: 0,
             startTime: 0,
-            endTime: 0,
+            endTime: pcmData.length / 2 / 16000, // 16-bit mono PCM at 16 kHz
           ),
         ],
       );
