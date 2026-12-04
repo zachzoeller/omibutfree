@@ -112,9 +112,15 @@ class OfflineSyncService extends ChangeNotifier {
     if (link == null) return;
     _set('Fetching offline audio from Omi…', progress: 0);
     try {
+      final trace = <String>['status: unread=${status.unreadPackets} used=${status.usedBytes} rtc=${status.rtcValid}'];
+      void saveTrace() => SettingsService.prefs.setString('offline_debug_log', trace.take(200).join('\n'));
       final result = await RingSyncSession(
         link: link,
         outDir: await audioDir(),
+        log: (line) {
+          trace.add(line);
+          if (trace.length <= 200) saveTrace();
+        },
         onProgress: (got, total) => _set('Fetching offline audio from Omi…', progress: total == 0 ? null : got / total),
       ).run();
       _lastFetchAt = DateTime.now();

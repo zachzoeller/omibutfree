@@ -42,6 +42,13 @@ class RingSyncSession {
   final Duration idleTimeout;
   final void Function(int received, int total)? onProgress;
 
+  /// Retries of a batch whose transfer stalled.
+  final int maxAttempts;
+  final Duration retryDelay;
+
+  /// Diagnostic trace: commands sent and notifications received, with timing.
+  final void Function(String line)? log;
+
   RingSyncSession({
     required this.link,
     required this.outDir,
@@ -49,7 +56,22 @@ class RingSyncSession {
     this.replyTimeout = const Duration(seconds: 10),
     this.idleTimeout = const Duration(seconds: 20),
     this.onProgress,
+    this.log,
+    this.maxAttempts = 3,
+    this.retryDelay = const Duration(seconds: 3),
   });
+
+  final Stopwatch _clock = Stopwatch()..start();
+  int _dataChunks = 0;
+  int _dataBytes = 0;
+  static String _hex(List<int> v, [int max = 48]) =>
+      v.take(max).map((b) => b.toRadixString(16).padLeft(2, '0')).join() + (v.length > max ? '…' : '');
+  void _trace(String s) => log?.call('${_clock.elapsedMilliseconds}ms $s');
+
+  Future<void> _write(List<int> cmd) {
+    _trace('> ${_hex(cmd)}');
+    return link.writeControl(cmd);
+  }
 
   StreamSubscription<List<int>>? _sub;
   Completer<List<int>>? _waiter;
@@ -58,6 +80,13 @@ class RingSyncSession {
 
   void _dispatch(List<int> v) {
     if (v.isEmpty) return;
+    if (v[0] == RingProtocol.notifyData) {
+      _dataChunks++;
+      _dataBytes += v.length - 1;
+      if (_dataChunks <= 3) _trace('< DATA ${v.length - 1}B');
+    } else {
+      _trace('< ${_hex(v)}');
+    }
     if (v[0] == RingProtocol.notifyData) {
       _onData?.call(v.sublist(1));
       return;
@@ -76,7 +105,7 @@ class RingSyncSession {
 
   Future<RingInfo> _info() async {
     final reply = _await((v) => v[0] == RingProtocol.notifyInfo, replyTimeout, 'INFO');
-    await link.writeControl(RingProtocol.encodeInfo());
+    await _write(RingProtocol.encodeInfo());
     final info = RingProtocol.parseInfo(await reply);
     if (info == null) throw const RingSyncException('malformed INFO');
     if (info.packetSize != RingProtocol.recordSize) {
@@ -95,7 +124,19 @@ class RingSyncSession {
       dropped = info.droppedPackets;
       final total = info.unread;
       while (info.unread > 0) {
-        final got = await _readBatch(info.readSeq, records, total);
+        int? got;
+        for (var attempt = 1;; attempt++) {
+          try {
+            got = await _readBatch(info.readSeq, records, total);
+            break;
+          } on RingSyncException catch (e) {
+            // The pendant's storage can be slow to wake after offline
+            // recording; a stalled first read usually works on a retry.
+            if (!e.message.contains('stalled') || attempt >= maxAttempts) rethrow;
+            _trace('retrying after stall (attempt ${attempt + 1})');
+            await Future<void>.delayed(retryDelay);
+          }
+        }
         if (got == null) {
           // Sequence overwritten while we asked for it: re-read the ring state.
           info = await _info();
@@ -124,6 +165,8 @@ class RingSyncSession {
     final sink = part.openWrite();
     final reassembler = RingRecordReassembler();
     var count = 0;
+    _dataChunks = 0;
+    _dataBytes = 0;
     Timer? idle;
     final idleExpired = Completer<void>();
     void kick() {
@@ -149,13 +192,14 @@ class RingSyncSession {
         'DONE',
       );
       kick();
-      await link.writeControl(RingProtocol.encodeRead(startSeq, packetCount: batchPackets));
+      await _write(RingProtocol.encodeRead(startSeq, packetCount: batchPackets));
       final reply = await Future.any([
         doneReply,
         idleExpired.future.then<List<int>>((_) => throw const RingSyncException('transfer stalled')),
       ]);
       idle?.cancel();
       _onData = null;
+      _trace('data total: $_dataChunks chunks, $_dataBytes bytes, $count records');
 
       if (reply[0] == RingProtocol.notifyAck) {
         if (reply[1] == RingProtocol.statusSeqOutOfRange) return null;
@@ -180,7 +224,7 @@ class RingSyncSession {
       }
       // ...then let the pendant free it.
       final ack = _await((v) => v[0] == RingProtocol.notifyAck, replyTimeout, 'ADVANCE ack');
-      await link.writeControl(RingProtocol.encodeAdvance(done.nextSeq));
+      await _write(RingProtocol.encodeAdvance(done.nextSeq));
       final a = await ack;
       if (a.length > 1 && a[1] != 0) {
         // The audio is safe on the phone. If the pendant offers it again,
@@ -192,12 +236,13 @@ class RingSyncSession {
     } catch (e) {
       idle?.cancel();
       _onData = null;
+      _trace('failed: $e (data so far: $_dataChunks chunks, $_dataBytes bytes, $count records)');
       try {
         await sink.close();
       } catch (_) {}
       if (part.existsSync()) part.deleteSync();
       try {
-        await link.writeControl([RingProtocol.cmdStop]);
+        await _write([RingProtocol.cmdStop]);
       } catch (_) {}
       rethrow;
     }

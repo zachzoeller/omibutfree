@@ -34,6 +34,7 @@ class FakePendant implements StorageLink {
 
   // Fault injection
   int? stallAfterRecords; // stop sending mid-transfer
+  int stallNextReads = 0; // stall only the next N reads, then behave
   int? doneStatus;
   int? readAckStatus; // refuse READ with ACK [status]
   bool ignoreAdvance = false;
@@ -88,7 +89,9 @@ class FakePendant implements StorageLink {
           bytes.add(ring[s]);
         }
         var payload = bytes.takeBytes();
-        if (stallAfterRecords != null) payload = payload.sublist(0, stallAfterRecords! * 444 + 100);
+        final stall = stallAfterRecords != null || stallNextReads > 0;
+        if (stallNextReads > 0) stallNextReads--;
+        if (stall) payload = payload.sublist(0, (stallAfterRecords ?? 0) * 444 + 100);
         // Unaligned BLE chunks
         var i = 0;
         while (i < payload.length) {
@@ -96,7 +99,7 @@ class FakePendant implements StorageLink {
           _send([RingProtocol.notifyData, ...payload.sublist(i, i + n)]);
           i += n;
         }
-        if (stallAfterRecords != null) return; // never sends DONE
+        if (stall) return; // never sends DONE
         final done = ByteData(10)
           ..setUint8(0, RingProtocol.notifyDone)
           ..setUint8(1, doneStatus ?? 0)
@@ -127,6 +130,7 @@ void main() {
         batchPackets: batch,
         replyTimeout: const Duration(milliseconds: 300),
         idleTimeout: const Duration(milliseconds: 300),
+        retryDelay: const Duration(milliseconds: 10),
       );
 
   group('wire format', () {
@@ -211,6 +215,14 @@ void main() {
       expect(p.readSeq, 0);
       expect(dir.listSync(), isEmpty);
       expect(p.commands.last, RingProtocol.cmdStop);
+    });
+
+    test('a stall that clears on retry (storage waking up) still fetches everything', () async {
+      final p = FakePendant(makeRing(15))..stallNextReads = 2;
+      final r = await session(p, batch: 10).run();
+      expect(r.records, 15);
+      expect(p.readSeq, 15);
+      expect(dir.listSync().where((e) => e.path.endsWith('.part')), isEmpty);
     });
 
     test('a failed READ is not acknowledged', () async {

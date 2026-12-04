@@ -1240,6 +1240,10 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // iOS pauses CPU work in the background; finish offline audio on return.
+    if (state == AppLifecycleState.resumed) {
+      unawaited(offlineSync.processPending(deviceKey: SettingsService.savedDeviceId));
+    }
     _appLifecycleState = state;
     debugPrint('App lifecycle state: $state');
 
