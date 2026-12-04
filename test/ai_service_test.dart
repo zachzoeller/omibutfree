@@ -100,6 +100,29 @@ void main() {
     expect(answer, 'Paris.');
   });
 
+  test('reminder extraction: title and local due time from the AI server', () async {
+    server.handler = (req, body) async {
+      final sys = (body!['messages'] as List).first['content'] as String;
+      expect(sys, contains('Friday 2026-12-04 14:00'));
+      reply(req, '<think>tomorrow is Saturday</think>{"title": "Call Sam", "due": "2026-12-05T15:00"}');
+    };
+    final r = await AiService(baseUrl: server.baseUrl, model: 'm', apiKey: '')
+        .extractReminder('REMIND ME TO CALL SAM TOMORROW AT THREE', DateTime(2026, 12, 4, 14));
+    expect(r!.title, 'Call Sam');
+    expect(r.due, DateTime(2026, 12, 5, 15));
+  });
+
+  test('reminder extraction: a past time or junk is ignored (the phone parser decides)', () async {
+    server.handler = (req, body) async => reply(req, '{"title": "Call Sam", "due": "2020-01-01T09:00"}');
+    final ai = AiService(baseUrl: server.baseUrl, model: 'm', apiKey: '');
+    final r = await ai.extractReminder('call sam', DateTime(2026, 12, 4, 14));
+    expect(r!.due, isNull);
+    server.handler = (req, body) async => reply(req, 'I cannot help with that');
+    expect(await ai.extractReminder('call sam', DateTime(2026, 12, 4, 14)), isNull);
+    expect(await AiService(baseUrl: 'http://127.0.0.1:1/v1', model: 'm', apiKey: '')
+        .extractReminder('call sam', DateTime(2026, 12, 4, 14)), isNull, reason: 'server unreachable');
+  });
+
   test('settings trim trailing slashes and gate AI on url + model', () {
     expect(SettingsService.hasAiServer, isFalse);
     SettingsService.aiBaseUrl = ' http://100.64.0.2:11434/v1/ ';

@@ -7,7 +7,7 @@ import '../services/settings_service.dart';
 import 'settings_page.dart';
 import 'conversations_page.dart';
 import 'memories_page.dart';
-import 'tasks_page.dart';
+import 'reminders_page.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -28,7 +28,7 @@ class _HomePageState extends State<HomePage> {
           DeviceTab(onNavigateToSettings: () => setState(() => _currentIndex = 4)),
           const ConversationsPage(),
           const MemoriesPage(),
-          const TasksPage(),
+          const RemindersPage(),
           const SettingsPage(),
         ],
       ),
@@ -64,9 +64,9 @@ class _HomePageState extends State<HomePage> {
               label: 'Memories',
             ),
             BottomNavigationBarItem(
-              icon: Icon(Icons.check_circle_outline),
-              activeIcon: Icon(Icons.check_circle),
-              label: 'Tasks',
+              icon: Icon(Icons.alarm_outlined),
+              activeIcon: Icon(Icons.alarm),
+              label: 'Reminders',
             ),
             BottomNavigationBarItem(
               icon: Icon(Icons.settings_outlined),

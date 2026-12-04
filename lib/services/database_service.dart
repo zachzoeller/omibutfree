@@ -418,6 +418,27 @@ ${c.transcript}
     return rows.map((row) => Task.fromDbRow(row)).toList();
   }
 
+  static Future<void> updateTaskDue(String id, DateTime due) async {
+    final db = await database;
+    await db.update('tasks', {'due_date': due.millisecondsSinceEpoch}, where: 'id = ?', whereArgs: [id]);
+    onChange?.call();
+  }
+
+  static Future<void> updateTaskFields(String id, {required String title, DateTime? due, bool clearDue = false}) async {
+    final db = await database;
+    await db.update(
+      'tasks',
+      {
+        'title': title,
+        if (due != null) 'due_date': due.millisecondsSinceEpoch,
+        if (clearDue) 'due_date': null,
+      },
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+    onChange?.call();
+  }
+
   static Future<void> updateTaskCompletion(String id, bool isCompleted) async {
     final db = await database;
     await db.update(

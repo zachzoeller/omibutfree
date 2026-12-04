@@ -200,6 +200,53 @@ Keep each item as a short, clear statement.'''
   }
 }
 
+extension ReminderExtraction on AiService {
+  /// Asks the AI server for a reminder's title and due time. Returns null if
+  /// the server can't be reached or answers with nothing usable; the caller
+  /// then uses the on-phone parser.
+  Future<({String title, DateTime? due})?> extractReminder(String spoken, DateTime now,
+      {Duration timeout = const Duration(seconds: 15)}) async {
+    String two(int n) => n.toString().padLeft(2, '0');
+    const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    final nowText = '${days[now.weekday - 1]} ${now.year}-${two(now.month)}-${two(now.day)} ${two(now.hour)}:${two(now.minute)}';
+    final messages = [
+      {
+        'role': 'system',
+        'content': '''You turn a spoken reminder into JSON. The current local date and time is $nowText.
+Respond with JSON only: {"title": "...", "due": "YYYY-MM-DDTHH:MM" or null}
+- title: the thing to do, short, starting with a verb, without the time words or "remind me to".
+- due: local time. Resolve "tomorrow", weekdays, "in 20 minutes", "tonight" (20:00), "this evening" (18:00).
+  A day without a time means 09:00. A bare hour from 1 to 6 means PM. null if no time or day is said.
+- The text comes from speech recognition and may be all caps or misspelled.'''
+      },
+      {'role': 'user', 'content': spoken},
+    ];
+    try {
+      Map<String, dynamic> json;
+      try {
+        json = await _post({'model': model, 'messages': messages, 'max_tokens': 200, 'response_format': {'type': 'json_object'}})
+            .timeout(timeout);
+      } on AiServerException catch (e) {
+        if (e.statusCode != 400 && e.statusCode != 422) rethrow;
+        json = await _post({'model': model, 'messages': messages, 'max_tokens': 200}).timeout(timeout);
+      }
+      final parsed = AiService._parseJsonObject(AiService._content(json));
+      if (parsed == null) return null;
+      final title = parsed['title']?.toString().trim() ?? '';
+      DateTime? due;
+      final raw = parsed['due'];
+      if (raw is String && raw.isNotEmpty && raw.toLowerCase() != 'null') due = DateTime.tryParse(raw);
+      // A time in the past is a misreading, not a reminder.
+      if (due != null && due.isBefore(now.subtract(const Duration(minutes: 1)))) due = null;
+      if (title.isEmpty && due == null) return null;
+      return (title: title, due: due);
+    } catch (e) {
+      debugPrint('AI reminder extraction failed: $e');
+      return null;
+    }
+  }
+}
+
 class AiServerException implements Exception {
   final int statusCode;
   AiServerException(this.statusCode);

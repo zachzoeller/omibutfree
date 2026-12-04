@@ -1,5 +1,6 @@
 /// App state provider for device, conversations, and recording
 import 'dart:async';
+import 'dart:isolate';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
@@ -11,6 +12,8 @@ import '../services/database_service.dart';
 import '../services/deepgram_service.dart';
 import '../services/ai_service.dart';
 import '../services/offline_sync_service.dart';
+import '../services/reminder_alerts.dart';
+import '../services/reminder_parser.dart';
 import '../services/settings_service.dart';
 import '../services/sherpa_service.dart';
 import '../services/whisper_service.dart';
@@ -172,6 +175,11 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       await loadConversations();
       await loadMemories();
       await loadTasks();
+
+      // Reminder notification buttons: apply presses made while closed, and
+      // hear about new ones at once while running.
+      _reminderPort = ReminderAlerts.listen(() => applyReminderActions());
+      await applyReminderActions();
 
       // Finish any offline audio fetched earlier but not yet transcribed
       offlineSync.configure(save: _summarizeAndSave);
@@ -458,6 +466,17 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   void _onTranscriptReceived(List<TranscriptSegment> segments) {
     if (!_isListening) return;
 
+    // Speech after a double tap is a reminder, not part of the conversation.
+    if (_isReminderCaptureActive) {
+      for (final s in segments) {
+        if (s.text.trim().isNotEmpty) _reminderTranscript += ' ${s.text.trim()}';
+      }
+      _reminderQuietTimer?.cancel();
+      _reminderQuietTimer = Timer(reminderQuietAfterSpeech, _finishReminderCapture);
+      notifyListeners();
+      return;
+    }
+
     // Check for silence to handle end-of-utterance
     // ...
 
@@ -588,16 +607,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
                   createdAt: DateTime.now(),
                   sourceConversationId: c.id,
                 );
-                await DatabaseService.saveTask(task);
-
-                // Schedule notification if due date is set
-                if (task.dueDate != null) {
-                  await NotificationService().scheduleTaskNotification(
-                    id: task.id.hashCode,
-                    title: task.title,
-                    dueDate: task.dueDate!,
-                  );
-                }
+                await DatabaseService.saveTask(task); // alerts: loadTasks() reschedules
 
                 debugPrint('Saved task: ${task.title} (due: ${task.dueDate})');
               } else {
@@ -617,6 +627,76 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       await loadConversations();
     }
     debugPrint('Saved conversation: ${c.title}');
+  }
+
+  // === Voice reminders (pendant double tap) ===
+
+  static const reminderMaxDuration = Duration(seconds: 20);
+  static const reminderWaitForSpeech = Duration(seconds: 8);
+  static const reminderQuietAfterSpeech = Duration(milliseconds: 2500);
+
+  bool _isReminderCaptureActive = false;
+  bool get isReminderCaptureActive => _isReminderCaptureActive;
+  String _reminderTranscript = '';
+  Timer? _reminderMaxTimer;
+  Timer? _reminderQuietTimer;
+
+  Future<void> _startReminderCapture() async {
+    debugPrint('Double tap: capturing a reminder');
+    // Words already being spoken belong to the conversation, not the reminder.
+    _flushTranscribers();
+    _reminderTranscript = '';
+    _isReminderCaptureActive = true;
+    HapticFeedback.mediumImpact();
+    _bleService.triggerHaptic(2); // "listening"
+    if (!_isListening) {
+      try {
+        await startListening();
+      } catch (e) {
+        debugPrint('Reminder capture could not start listening: $e');
+      }
+    }
+    _reminderMaxTimer = Timer(reminderMaxDuration, _finishReminderCapture);
+    _reminderQuietTimer = Timer(reminderWaitForSpeech, _finishReminderCapture);
+    notifyListeners();
+  }
+
+  Future<void> _finishReminderCapture() async {
+    if (!_isReminderCaptureActive) return;
+    _reminderMaxTimer?.cancel();
+    _reminderQuietTimer?.cancel();
+    _flushTranscribers(); // the last words arrive while capture is still on
+    _isReminderCaptureActive = false;
+    notifyListeners();
+
+    final spoken = _reminderTranscript.trim();
+    _reminderTranscript = '';
+    if (spoken.isEmpty) {
+      _bleService.triggerHaptic(1);
+      NotificationService().showNotification('Reminder', "Didn't catch a reminder. Double-tap and try again.");
+      return;
+    }
+
+    final now = DateTime.now();
+    final local = parseReminder(spoken, now);
+    var title = local.title;
+    var due = local.due;
+    final ai = AiService.fromSettings();
+    if (ai != null) {
+      final r = await ai.extractReminder(spoken, now);
+      if (r != null) {
+        if (r.title.isNotEmpty) title = r.title;
+        due = r.due ?? due;
+      }
+    }
+
+    final task = await addReminder(title: title, due: due, spokenText: spoken);
+    _bleService.triggerHaptic(3); // "saved"
+    HapticFeedback.heavyImpact();
+    NotificationService().showNotification(
+      'Reminder set',
+      task.dueDate == null ? '${task.title} · no time heard' : '${task.title} · ${formatDue(task.dueDate!, DateTime.now())}',
+    );
   }
 
   /// On-device transcribers hold the sentence in progress until they detect
@@ -802,40 +882,66 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   }
 
   Future<void> loadTasks() async {
-    _tasks = await DatabaseService.getTasks();
+    _tasks = await DatabaseService.getTasks(limit: 1000);
     notifyListeners();
+    // Every change to reminders goes through here: rebuild their alerts.
+    final docs = await _documentsPath();
+    await ReminderAlerts.rescheduleAll(_tasks, docs);
+  }
+
+  String? _docsPath;
+  Future<String> _documentsPath() async => _docsPath ??= (await getApplicationDocumentsDirectory()).path;
+
+  ReceivePort? _reminderPort;
+
+  /// Applies Complete / Snooze presses made on reminder notifications
+  /// (recorded by the background handler, possibly while the app was closed).
+  Future<void> applyReminderActions() async {
+    final actions = ReminderAlerts.takePendingActions(await _documentsPath());
+    if (actions.isEmpty) return;
+    for (final a in actions) {
+      final id = a['taskId'] as String;
+      if (a['action'] == 'complete') {
+        await DatabaseService.updateTaskCompletion(id, true);
+      } else if (a['action'] == 'snooze' && a['until'] != null) {
+        await DatabaseService.updateTaskDue(id, DateTime.parse(a['until'] as String));
+      }
+    }
+    await loadTasks();
+  }
+
+  /// Creates a reminder (from the pendant double tap, or by hand).
+  Future<Task> addReminder({required String title, DateTime? due, String? spokenText}) async {
+    final task = Task(
+      id: const Uuid().v4(),
+      title: title,
+      description: spokenText,
+      dueDate: due,
+      createdAt: DateTime.now(),
+    );
+    await DatabaseService.saveTask(task);
+    await loadTasks();
+    return task;
+  }
+
+  Future<void> updateReminder(String id, {required String title, DateTime? due, bool clearDue = false}) async {
+    await DatabaseService.updateTaskFields(id, title: title, due: due, clearDue: clearDue);
+    await loadTasks();
+  }
+
+  Future<void> snoozeReminder(String id, Duration by) async {
+    await DatabaseService.updateTaskDue(id, DateTime.now().add(by));
+    await loadTasks();
   }
 
   Future<void> deleteTask(String id) async {
-    // Cancel notification
-    await NotificationService().cancelTaskNotification(id.hashCode);
-
     await DatabaseService.deleteTask(id);
     await loadTasks();
   }
 
   Future<void> toggleTaskCompletion(String id, bool isCompleted) async {
     await DatabaseService.updateTaskCompletion(id, isCompleted);
-
-    // Manage notification
-    if (isCompleted) {
-      await NotificationService().cancelTaskNotification(id.hashCode);
-    } else {
-      // Find task to reschedule if needed
-      final taskIndex = _tasks.indexWhere((t) => t.id == id);
-      if (taskIndex != -1) {
-        final task = _tasks[taskIndex];
-        if (task.dueDate != null && task.dueDate!.isAfter(DateTime.now())) {
-          await NotificationService().scheduleTaskNotification(
-            id: task.id.hashCode,
-            title: task.title,
-            dueDate: task.dueDate!,
-          );
-        }
-      }
-    }
-
-    await loadTasks();
+    await loadTasks(); // reschedules alerts
   }
 
   void clearChat() {
@@ -1039,22 +1145,13 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     ).getUint32(0);
     debugPrint("Button State Parsed: $buttonState");
 
-    // STATE 2: Double Tap (End/Save)
+    // STATE 2: Double Tap → voice reminder ("call Sam tomorrow at 3").
+    // A second double tap ends the capture early.
     if (buttonState == 2) {
-      debugPrint("Double Tap Detected (State 2): Saving Conversation");
-      HapticFeedback.heavyImpact(); // Confirm action (Phone)
-      _bleService.triggerHaptic(3); // Confirm action (Omi - Long 500ms)
-      if (_liveSegments.isEmpty) {
-        NotificationService().showNotification(
-          "Double Tap",
-          "No active conversation to save.",
-        );
+      if (_isReminderCaptureActive) {
+        await _finishReminderCapture();
       } else {
-        NotificationService().showNotification(
-          "Double Tap",
-          "Saving conversation...",
-        );
-        await manualSaveConversation();
+        await _startReminderCapture();
       }
       _isProcessingButtonEvent = false;
       return;
@@ -1242,6 +1339,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // iOS pauses CPU work in the background; finish offline audio on return.
     if (state == AppLifecycleState.resumed) {
+      unawaited(applyReminderActions());
       unawaited(offlineSync.processPending(deviceKey: SettingsService.savedDeviceId));
     }
     _appLifecycleState = state;

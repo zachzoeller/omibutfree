@@ -1,5 +1,6 @@
 import 'package:awesome_notifications/awesome_notifications.dart';
 import 'package:flutter/material.dart';
+import 'reminder_alerts.dart';
 
 class NotificationService {
   static final NotificationService _instance = NotificationService._internal();
@@ -42,6 +43,9 @@ class NotificationService {
       debug: false,
     );
     
+    // Complete / Snooze buttons on reminder alerts
+    await AwesomeNotifications().setListeners(onActionReceivedMethod: ReminderAlerts.onAction);
+
     // Request permission
     await AwesomeNotifications().isNotificationAllowed().then((isAllowed) {
       if (!isAllowed) {
@@ -103,7 +107,6 @@ class NotificationService {
         category: NotificationCategory.Reminder,
         wakeUpScreen: true,
         fullScreenIntent: true,
-        criticalAlert: true,
       ),
       schedule: NotificationCalendar.fromDate(
         date: scheduledDate,
