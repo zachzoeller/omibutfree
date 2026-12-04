@@ -188,9 +188,10 @@ class OfflineAudioProcessor {
       final base = i == 0 && _continues(cont, g) ? cont : null;
 
       final pcm = BytesBuilder(copy: false);
-      for (final f in g.frames) {
-        final p = decode(f);
+      for (var k = 0; k < g.frames.length; k++) {
+        final p = decode(g.frames[k]);
         if (p != null) pcm.add(p);
+        if (k % 500 == 499) await Future<void>.delayed(Duration.zero); // keep the UI responsive
       }
       final audio = pcm.takeBytes();
       final seconds = audio.length / 2 / 16000;

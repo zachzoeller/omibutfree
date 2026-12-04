@@ -3,6 +3,7 @@
 /// unless Settings → Model download address points somewhere else (e.g. the
 /// NAS), in which case GitHub is never contacted.
 import 'dart:io';
+import 'dart:isolate';
 import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -187,7 +188,11 @@ class ModelDownloader {
       // Extract to a staging folder and move into place only when complete,
       // so an interrupted extraction never looks like an installed model.
       if (staging.existsSync()) staging.deleteSync(recursive: true);
-      await extractFileToDisk(_withArchiveExtension(archive), staging.path);
+      // Unpacking bzip2 in Dart takes a while (~3 MB/s on a phone). On the
+      // main isolate it froze the app until iOS killed it; run it aside.
+      final archivePath = _withArchiveExtension(archive);
+      final stagingPath = staging.path;
+      await Isolate.run(() => extractFileToDisk(archivePath, stagingPath));
       final extracted = Directory('${staging.path}/$modelName');
       if (!extracted.existsSync()) {
         throw Exception('Archive for $modelName had an unexpected layout');

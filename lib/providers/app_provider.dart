@@ -25,6 +25,7 @@ import '../services/mic_service.dart';
 import '../services/sdcard_sync_service.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'dart:io';
 
 class AppProvider with ChangeNotifier, WidgetsBindingObserver {
@@ -186,6 +187,10 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       // hear about new ones at once while running.
       _reminderPort = ReminderAlerts.listen(() => applyReminderActions());
       await applyReminderActions();
+
+      // Fetch speech models now, not at the first recording: otherwise the
+      // first conversation or reminder has no text while the model downloads.
+      unawaited(_prefetchModels());
 
       // Second pass (Parakeet) on saved audio
       _liveAudio = LiveAudioRecorder((await RefineService.jobsDir()).path);
@@ -646,6 +651,33 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       await loadConversations();
     }
     debugPrint('Saved conversation: ${c.title}');
+  }
+
+  String _modelStatus = '';
+  /// Shown on the Live screen while speech models download.
+  String get modelStatus => _modelStatus;
+
+  Future<void> _prefetchModels() async {
+    try {
+      if (SettingsService.useSherpa) {
+        _modelStatus = 'Downloading the live speech model (57 MB)…';
+        notifyListeners();
+        await SherpaService().ensureModel();
+      }
+      if (SettingsService.refineEnabled && !await ParakeetService.isReady()) {
+        final net = await Connectivity().checkConnectivity();
+        if (net.contains(ConnectivityResult.wifi) || net.contains(ConnectivityResult.ethernet)) {
+          _modelStatus = 'Downloading the Parakeet model (460 MB)…';
+          notifyListeners();
+          await ParakeetService.ensureDownloaded();
+        }
+      }
+    } catch (e) {
+      debugPrint('Model prefetch failed: $e');
+    } finally {
+      _modelStatus = '';
+      notifyListeners();
+    }
   }
 
   // === Voice reminders (pendant double tap) ===

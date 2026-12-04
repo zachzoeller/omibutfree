@@ -104,6 +104,22 @@ class _DeviceTabState extends State<DeviceTab> {
           appBar: AppBar(
             title: const Text('Omi Local'),
             backgroundColor: Colors.transparent,
+            bottom: provider.modelStatus.isEmpty
+                ? null
+                : PreferredSize(
+                    preferredSize: const Size.fromHeight(28),
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2)),
+                          const SizedBox(width: 8),
+                          Text(provider.modelStatus, style: const TextStyle(fontSize: 12)),
+                        ],
+                      ),
+                    ),
+                  ),
             actions: [
               if (provider.batteryLevel != null)
                 Container(

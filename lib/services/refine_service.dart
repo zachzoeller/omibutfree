@@ -235,9 +235,12 @@ class RefineService extends ChangeNotifier {
   Future<void> _run(RefineJob job, OpusDecoderService decoder) async {
     final frames = readFrames(await job.file.readAsBytes());
     final pcm = BytesBuilder(copy: false);
-    for (final f in frames) {
-      final p = decoder.decode(f);
+    for (var i = 0; i < frames.length; i++) {
+      final p = decoder.decode(frames[i]);
       if (p != null) pcm.add(p);
+      // Decoding runs on the main isolate: let the UI breathe (an hour is
+      // ~180k frames; a long freeze gets the app killed by iOS).
+      if (i % 500 == 499) await Future<void>.delayed(Duration.zero);
     }
     final audio = pcm.takeBytes();
     final seconds = audio.length / 2 / 16000;
