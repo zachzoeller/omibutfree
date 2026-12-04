@@ -70,6 +70,10 @@ void main() {
       check('i need to call the vet', 'Call the vet', null);
       check('remind me that i promised sam a ride at 6', 'I promised sam a ride', at(4, 18));
       check('', '', null);
+      // Models with real casing: keep names capitalised
+      check('Call Sam tomorrow at 3 a.m.', 'Call Sam', at(5, 3));
+      check('Remind me to pick up the prescription at Costco tonight.', 'Pick up the prescription at Costco', at(4, 20));
+      check('Set a reminder in ten minutes to brush my teeth.', 'Brush my teeth', now.add(const Duration(minutes: 10)));
     });
   });
 }

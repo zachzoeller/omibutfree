@@ -193,7 +193,14 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       unawaited(_prefetchModels());
 
       // Second pass (Parakeet) on saved audio
-      _liveAudio = LiveAudioRecorder((await RefineService.jobsDir()).path);
+      final jobsDir = await RefineService.jobsDir();
+      // Unfinished recordings from a previous run (app killed mid-conversation)
+      if (jobsDir.existsSync()) {
+        for (final f in jobsDir.listSync().whereType<File>()) {
+          if (f.path.endsWith('.part') || f.path.endsWith('.tmp')) f.deleteSync();
+        }
+      }
+      _liveAudio = LiveAudioRecorder(jobsDir.path);
       refine.configure(
         load: DatabaseService.getConversation,
         save: (c) => _summarizeAndSave(c, extractItems: false),

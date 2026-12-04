@@ -234,6 +234,15 @@ ParsedReminder parseReminder(String spoken, DateTime now) {
   t = t.replaceAll(RegExp(r' (?:at|on|by|in|for) *$'), '').replaceAll(RegExp(r'^(?:at|on|by|in|for) '), '');
   t = t.replaceAll(RegExp(r'\s+'), ' ').trim();
   t = t.replaceAllMapped(RegExp(r"\bi\b"), (_) => 'I');
+  // Matching ran on lowercase; give words back the casing the speech model
+  // used ("Call Sam", "Costco"), unless it was all caps.
+  if (RegExp(r'[a-z]').hasMatch(spoken)) {
+    final original = <String, String>{};
+    for (final w in spoken.split(RegExp(r"[^A-Za-z0-9']+"))) {
+      if (w.isNotEmpty) original.putIfAbsent(w.toLowerCase(), () => w);
+    }
+    t = t.split(' ').map((w) => original[w.toLowerCase()] ?? w).join(' ');
+  }
   if (t.isNotEmpty) t = t[0].toUpperCase() + t.substring(1);
   return ParsedReminder(t.isEmpty ? spoken.trim() : t, due);
 }
