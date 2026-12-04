@@ -677,6 +677,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     } finally {
       _modelStatus = '';
       notifyListeners();
+      // Recordings may have queued up while the models downloaded.
+      unawaited(refine.process());
     }
   }
 
@@ -695,6 +697,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
   Future<void> _startReminderCapture() async {
     debugPrint('Double tap: capturing a reminder');
+    _traceReminder('start (listening=$_isListening)');
     // Words already being spoken belong to the conversation, not the reminder.
     _flushTranscribers();
     _reminderTranscript = '';
@@ -714,6 +717,13 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     notifyListeners();
   }
 
+  void _traceReminder(String line) {
+    final t = DateTime.now().toIso8601String().substring(11, 19);
+    final prev = SettingsService.prefs.getString('reminder_debug') ?? '';
+    final lines = '$prev\n$t $line'.trim().split('\n');
+    SettingsService.prefs.setString('reminder_debug', lines.skip(lines.length > 40 ? lines.length - 40 : 0).join('\n'));
+  }
+
   Future<void> _finishReminderCapture() async {
     if (!_isReminderCaptureActive) return;
     _reminderMaxTimer?.cancel();
@@ -726,6 +736,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     _reminderTranscript = '';
     final frames = _reminderFrames;
     _reminderFrames = [];
+    _traceReminder('finish: live="$spoken" frames=${frames.length}');
     // Parakeet hears the clip far better than the live model ("set a
     // reminder" came out as "said our minder"); a few seconds, if ready.
     if (frames.isNotEmpty && await ParakeetService.isReady()) {
@@ -740,13 +751,16 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         decoder.dispose();
         final better = await ParakeetService.transcribeClipInBackground(pcm.takeBytes())
             .timeout(const Duration(seconds: 20));
+        _traceReminder('parakeet="$better"');
         if (better.trim().isNotEmpty) spoken = better.trim();
       } catch (e) {
+        _traceReminder('parakeet failed: $e');
         debugPrint('Reminder second pass failed, using live text: $e');
       }
     }
     if (spoken.isEmpty) {
       _bleService.triggerHaptic(1);
+      _traceReminder('nothing heard');
       NotificationService().showNotification('Reminder', "Didn't catch a reminder. Double-tap and try again.");
       return;
     }
@@ -765,6 +779,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     }
 
     final task = await addReminder(title: title, due: due, spokenText: spoken);
+    _traceReminder('saved: "${task.title}" due=${task.dueDate}');
     _bleService.triggerHaptic(3); // "saved"
     HapticFeedback.heavyImpact();
     NotificationService().showNotification(
@@ -1234,6 +1249,13 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
     // STATE 1: Short Press (Toggle - first click starts, second click ends)
     if (buttonState == 1) {
+      // A tap while a reminder is being captured finishes the reminder
+      // (it used to start Ask mode instead, and the reminder was lost).
+      if (_isReminderCaptureActive) {
+        await _finishReminderCapture();
+        _isProcessingButtonEvent = false;
+        return;
+      }
       if (_isHoldToAskActive) {
         // Second click - end AI query and process
         debugPrint("Short Press (State 1): Ending AI Query");

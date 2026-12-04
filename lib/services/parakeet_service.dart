@@ -6,6 +6,7 @@
 /// Pendant audio is quiet (speech around -30 dBFS), so it is boosted first,
 /// then Silero VAD (MIT) cuts it into speech stretches with a low threshold;
 /// without both, whole sentences were dropped in tests on real recordings.
+import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
@@ -98,8 +99,16 @@ class ParakeetService {
   /// Synchronous and CPU-heavy: use [transcribeInBackground].
   static List<TranscriptSegment> transcribeAll(String modelDir, String vadModel, Uint8List pcm, {String? libraryDir}) {
     sherpa.initBindings(libraryDir);
-    final samples = boostSpeech(pcm16ToFloat(pcm));
     final recognizer = _recognizer(modelDir);
+    try {
+      return _transcribeWith(recognizer, vadModel, pcm);
+    } finally {
+      recognizer.free();
+    }
+  }
+
+  static List<TranscriptSegment> _transcribeWith(sherpa.OfflineRecognizer recognizer, String vadModel, Uint8List pcm) {
+    final samples = boostSpeech(pcm16ToFloat(pcm));
     final vad = sherpa.VoiceActivityDetector(
       config: sherpa.VadModelConfig(
         sileroVad: sherpa.SileroVadModelConfig(
@@ -147,37 +156,134 @@ class ParakeetService {
       return segments;
     } finally {
       vad.free();
-      recognizer.free();
     }
   }
 
   /// A short clip (a reminder) → text. Falls back to decoding the whole clip
   /// when the VAD finds no speech in it.
   static String transcribeClip(String modelDir, String vadModel, Uint8List pcm, {String? libraryDir}) {
-    final segs = transcribeAll(modelDir, vadModel, pcm, libraryDir: libraryDir);
-    if (segs.isNotEmpty) return segs.map((s) => s.text).join(' ');
+    sherpa.initBindings(libraryDir);
     final recognizer = _recognizer(modelDir);
     try {
+      return _clipWith(recognizer, vadModel, pcm);
+    } finally {
+      recognizer.free();
+    }
+  }
+
+  static String _clipWith(sherpa.OfflineRecognizer recognizer, String vadModel, Uint8List pcm) {
+    final segs = _transcribeWith(recognizer, vadModel, pcm);
+    if (segs.isNotEmpty) return segs.map((s) => s.text).join(' ');
+    {
       final stream = recognizer.createStream();
       stream.acceptWaveform(samples: boostSpeech(pcm16ToFloat(pcm)), sampleRate: _sampleRate);
       recognizer.decode(stream);
       final text = tidyTranscriptText(recognizer.getResult(stream).text);
       stream.free();
       return text;
-    } finally {
-      recognizer.free();
     }
   }
 
-  static Future<List<TranscriptSegment>> transcribeInBackground(Uint8List pcm) async {
-    final dir = await modelDir();
-    final vad = await vadPath();
-    return Isolate.run(() => transcribeAll(dir, vad, pcm));
+  // ---------------------------------------------------------------------
+  // One long-lived worker isolate holds the model (~650 MB in memory) and
+  // handles requests one at a time. Loading a copy per request let a
+  // reminder and a second-pass job each load one at once, and iOS killed
+  // the app for memory. The worker exits after [idleTimeout] to give the
+  // memory back.
+
+  static Duration idleTimeout = const Duration(seconds: 60);
+
+  /// Tests on a Mac: model/VAD paths and the native library folder.
+  static String? testModelDir, testVadPath, testLibraryDir;
+
+  /// Whether the worker currently holds the model in memory.
+  static bool get workerRunning => _worker != null;
+  static SendPort? _worker;
+  static Isolate? _isolate;
+  static Future<SendPort>? _starting;
+  static Timer? _idle;
+  static Future<void> _queue = Future.value();
+
+  static Future<SendPort> _ensureWorker() {
+    if (_worker != null) return Future.value(_worker);
+    return _starting ??= () async {
+      final dir = testModelDir ?? await modelDir();
+      final vad = testVadPath ?? await vadPath();
+      final ready = ReceivePort();
+      _isolate = await Isolate.spawn(_workerMain, [ready.sendPort, dir, vad, testLibraryDir]);
+      final port = await ready.first as SendPort;
+      _worker = port;
+      _starting = null;
+      return port;
+    }();
   }
 
-  static Future<String> transcribeClipInBackground(Uint8List pcm) async {
-    final dir = await modelDir();
-    final vad = await vadPath();
-    return Isolate.run(() => transcribeClip(dir, vad, pcm));
+  static void _stopWorker() {
+    _idle?.cancel();
+    _isolate?.kill(priority: Isolate.immediate);
+    _isolate = null;
+    _worker = null;
   }
+
+  static Future<Object?> _request(String op, Uint8List pcm) {
+    final done = Completer<Object?>();
+    // Strictly one request at a time, in arrival order.
+    _queue = _queue.then((_) async {
+      _idle?.cancel();
+      try {
+        final port = await _ensureWorker();
+        final reply = ReceivePort();
+        port.send([op, TransferableTypedData.fromList([pcm]), reply.sendPort]);
+        final result = await reply.first;
+        reply.close();
+        if (result is List && result.isNotEmpty && result.first == 'error') {
+          done.completeError(Exception(result[1]));
+        } else {
+          done.complete(result);
+        }
+      } catch (e) {
+        done.completeError(e);
+      } finally {
+        _idle = Timer(idleTimeout, _stopWorker);
+      }
+    });
+    return done.future;
+  }
+
+  static Future<List<TranscriptSegment>> transcribeInBackground(Uint8List pcm) async {
+    final rows = await _request('all', pcm) as List;
+    return [
+      for (final r in rows.cast<List>())
+        TranscriptSegment(text: r[0] as String, speakerId: 0, startTime: r[1] as double, endTime: r[2] as double),
+    ];
+  }
+
+  static Future<String> transcribeClipInBackground(Uint8List pcm) async => await _request('clip', pcm) as String;
+}
+
+/// Worker isolate: loads the model once, then serves requests.
+void _workerMain(List<Object?> args) {
+  final main = args[0] as SendPort;
+  final dir = args[1] as String;
+  final vad = args[2] as String;
+  sherpa.initBindings(args[3] as String?);
+  final recognizer = ParakeetService._recognizer(dir);
+  final inbox = ReceivePort();
+  main.send(inbox.sendPort);
+  inbox.listen((msg) {
+    final m = msg as List;
+    final op = m[0] as String;
+    final pcm = (m[1] as TransferableTypedData).materialize().asUint8List();
+    final reply = m[2] as SendPort;
+    try {
+      if (op == 'clip') {
+        reply.send(ParakeetService._clipWith(recognizer, vad, pcm));
+      } else {
+        final segs = ParakeetService._transcribeWith(recognizer, vad, pcm);
+        reply.send([for (final s in segs) [s.text, s.startTime, s.endTime]]);
+      }
+    } catch (e) {
+      reply.send(['error', '$e']);
+    }
+  });
 }

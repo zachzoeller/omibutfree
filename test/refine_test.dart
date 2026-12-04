@@ -120,6 +120,41 @@ void main() {
     expect(tidyTranscriptText(', so'), 'so');
   });
 
+  // Opt-in: the shared worker handles a second-pass job and a reminder that
+  // arrive together (on the phone this loaded two models and iOS killed the
+  // app), and frees the model when idle.
+  test('real Parakeet worker: concurrent requests are served one at a time', () async {
+    Uint8List pcm(String path) {
+      final b = File(path).readAsBytesSync();
+      var i = 12;
+      while (String.fromCharCodes(b.sublist(i, i + 4)) != 'data') {
+        i += 8 + ByteData.sublistView(b, i + 4, i + 8).getUint32(0, Endian.little);
+      }
+      return Uint8List.sublistView(b, i + 8);
+    }
+
+    ParakeetService.testModelDir = Platform.environment['PARAKEET_DIR'];
+    ParakeetService.testVadPath = Platform.environment['VAD'];
+    ParakeetService.testLibraryDir = Platform.environment['SHERPA_LIB_DIR'];
+    ParakeetService.idleTimeout = const Duration(milliseconds: 500);
+    final audio = pcm(Platform.environment['PENDANT_WAV']!);
+    final clip = Uint8List.sublistView(audio, 16000 * 2 * 10, 16000 * 2 * 20);
+    final results = await Future.wait([
+      ParakeetService.transcribeInBackground(audio),
+      ParakeetService.transcribeClipInBackground(clip),
+      ParakeetService.transcribeInBackground(audio),
+    ]);
+    final a = results[0] as List<TranscriptSegment>;
+    final b = results[2] as List<TranscriptSegment>;
+    expect(a.map((s) => s.text).join(' ').toLowerCase(), contains('touch screen'));
+    expect(b.map((s) => s.text), a.map((s) => s.text), reason: 'same model, same answer');
+    expect((results[1] as String).toLowerCase(), contains('touch'));
+    expect(ParakeetService.workerRunning, isTrue);
+    await Future<void>.delayed(const Duration(seconds: 1));
+    expect(ParakeetService.workerRunning, isFalse, reason: 'model freed when idle');
+  }, skip: Platform.environment['PARAKEET_DIR'] == null ? 'set PARAKEET_DIR, VAD, PENDANT_WAV, SHERPA_LIB_DIR' : false,
+      timeout: const Timeout(Duration(minutes: 5)));
+
   // Opt-in, real Parakeet on real pendant audio:
   // PARAKEET_DIR=… VAD=…/silero_vad.onnx PENDANT_WAV=…/33705.wav SHERPA_LIB_DIR=… flutter test test/refine_test.dart
   final pk = Platform.environment['PARAKEET_DIR'];

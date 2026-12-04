@@ -187,6 +187,14 @@ class RefineService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Short trace in preferences (refine_debug), readable off the phone.
+  void _trace(String line) {
+    final t = DateTime.now().toIso8601String().substring(11, 19);
+    final prev = SettingsService.prefs.getString('refine_debug') ?? '';
+    final lines = '$prev\n$t $line'.trim().split('\n');
+    SettingsService.prefs.setString('refine_debug', lines.skip(lines.length > 40 ? lines.length - 40 : 0).join('\n'));
+  }
+
   /// Works through the queue. Safe to call often.
   Future<void> process() async {
     if (_running || _load == null || _save == null) return;
@@ -201,11 +209,13 @@ class RefineService extends ChangeNotifier {
       var jobs = await _jobs();
       _pending = jobs.length;
       if (jobs.isEmpty) return;
+      _trace('process: ${jobs.length} job(s), model ready=${await ParakeetService.isReady()}');
 
       if (!await ParakeetService.isReady()) {
         final net = await Connectivity().checkConnectivity();
         if (!net.contains(ConnectivityResult.wifi) && !net.contains(ConnectivityResult.ethernet)) {
           _set('Waiting for Wi-Fi to download the Parakeet model (460 MB)');
+          _trace('waiting for Wi-Fi ($net)');
           return;
         }
         _set('Downloading the Parakeet model (460 MB)…');
@@ -223,6 +233,7 @@ class RefineService extends ChangeNotifier {
       }
     } catch (e) {
       _lastError = '$e';
+      _trace('error: $e');
       debugPrint('Refine failed: $e');
     } finally {
       decoder?.dispose();
@@ -250,7 +261,10 @@ class RefineService extends ChangeNotifier {
       await job.file.delete();
       return;
     }
+    _trace('job ${job.conversationId.substring(0, 8)}@${job.offsetSeconds}s: ${seconds.toStringAsFixed(0)} s audio');
+    final sw = Stopwatch()..start();
     final refined = await ParakeetService.transcribeInBackground(audio);
+    _trace('  done in ${sw.elapsed.inSeconds} s: ${refined.length} segments');
     conv.segments = replaceRange(conv.segments, refined, job.offsetSeconds, seconds);
     await _save!(conv);
     await job.file.delete();
