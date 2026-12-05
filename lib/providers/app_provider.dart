@@ -12,7 +12,6 @@ import '../services/ble_service.dart';
 import '../services/database_service.dart';
 import '../services/deepgram_service.dart';
 import '../services/ai_service.dart';
-import '../services/claude_service.dart';
 import '../services/offline_sync_service.dart';
 import '../services/sync_service.dart';
 import '../services/reminder_alerts.dart';
@@ -565,12 +564,6 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
   void _onTranscriptReceived(List<TranscriptSegment> segments) {
     if (!_isListening) return;
-
-    // Speech after a triple tap is for Claude, not the conversation.
-    if (_isTalkActive) {
-      _onTalkSpeech(segments);
-      return;
-    }
 
     // Speech after a double tap is a reminder, not part of the conversation.
     if (_isReminderCaptureActive) {
@@ -1356,11 +1349,73 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     ).getUint32(0);
     debugPrint("Button State Parsed: $buttonState");
 
-    // Taps (1 = single, 2 = double) are added up over a short window, so
-    // three quick taps (2+1 or 1+2) can mean "talk to Claude".
-    if (buttonState == 1 || buttonState == 2) {
-      dlog('button: ${buttonState == 2 ? 'double' : 'single'} tap');
-      _tapCounter.add(buttonState);
+    // STATE 2: Double Tap → voice reminder ("call Sam tomorrow at 3").
+    // A second double tap ends the capture early.
+    if (buttonState == 2) {
+      if (_isReminderCaptureActive) {
+        await _finishReminderCapture();
+      } else {
+        await _startReminderCapture();
+      }
+      _isProcessingButtonEvent = false;
+      return;
+    }
+
+    // STATE 1: Short Press (Toggle - first click starts, second click ends)
+    if (buttonState == 1) {
+      // A tap while a reminder is being captured finishes the reminder
+      // (it used to start Ask mode instead, and the reminder was lost).
+      if (_isReminderCaptureActive) {
+        await _finishReminderCapture();
+        _isProcessingButtonEvent = false;
+        return;
+      }
+      if (_isHoldToAskActive) {
+        // Second click - end AI query and process
+        debugPrint("Short Press (State 1): Ending AI Query");
+        HapticFeedback.lightImpact(); // Confirm end (Phone)
+        _bleService.triggerHaptic(1); // Confirm end (Omi - Short 20ms)
+
+        // Wait to capture trailing audio
+        await Future.delayed(const Duration(milliseconds: 1500));
+
+        _isHoldToAskActive = false;
+        _isCollectingVoiceCommand = false;
+        notifyListeners();
+
+        debugPrint("Final Query Transcript: '$_aiQueryTranscript'");
+
+        _isAiQueryProcessing = true;
+
+        await _processAiQuery();
+
+        _isAiQueryProcessing = false;
+        _buttonPressStartTime = null;
+        _voiceCommandBuffer = [];
+      } else {
+        // First click - start AI query
+        debugPrint("Short Press (State 1): Starting AI Query");
+        HapticFeedback.mediumImpact(); // Confirm start (Phone)
+        _bleService.triggerHaptic(2); // Confirm start (Omi - Medium 50ms)
+        _buttonPressStartTime = DateTime.now();
+        _isHoldToAskActive = true;
+        _aiQueryTranscript = '';
+
+        _isCollectingVoiceCommand = true;
+        _voiceCommandBuffer = [];
+
+        if (!_isListening) {
+          await _bleService.startAudioStream();
+          if (_audioSubscription == null) {
+            _audioSubscription = _bleService.audioStream.listen(
+              _handleOmiAudioData,
+            );
+          }
+          startListening();
+        }
+
+        notifyListeners();
+      }
       _isProcessingButtonEvent = false;
       return;
     }
@@ -1387,237 +1442,6 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     }
   }
 
-  // === Pendant gestures ===
-
-  late final TapCounter _tapCounter = TapCounter((taps) {
-    dlog('button: gesture of $taps taps');
-    if (taps >= 3) {
-      _isTalkActive ? _endTalk('triple tap') : _startTalk();
-    } else if (_isTalkActive) {
-      _endTalk('tap');
-    } else if (taps == 2) {
-      _onDoubleTap();
-    } else {
-      _onSingleTap();
-    }
-  });
-
-  /// Double tap → voice reminder ("call Sam tomorrow at 3"). A second double
-  /// tap ends the capture early.
-  Future<void> _onDoubleTap() async {
-    if (_isReminderCaptureActive) {
-      await _finishReminderCapture();
-    } else {
-      await _startReminderCapture();
-    }
-  }
-
-  /// Single tap: finishes a reminder capture, otherwise toggles Ask mode.
-  Future<void> _onSingleTap() async {
-    // A tap while a reminder is being captured finishes the reminder
-    // (it used to start Ask mode instead, and the reminder was lost).
-    if (_isReminderCaptureActive) {
-      await _finishReminderCapture();
-      return;
-    }
-    if (_isHoldToAskActive) {
-      // Second click - end AI query and process
-      debugPrint("Short Press (State 1): Ending AI Query");
-      HapticFeedback.lightImpact(); // Confirm end (Phone)
-      _bleService.triggerHaptic(1); // Confirm end (Omi - Short 20ms)
-
-      // Wait to capture trailing audio
-      await Future.delayed(const Duration(milliseconds: 1500));
-
-      _isHoldToAskActive = false;
-      _isCollectingVoiceCommand = false;
-      notifyListeners();
-
-      debugPrint("Final Query Transcript: '$_aiQueryTranscript'");
-
-      _isAiQueryProcessing = true;
-
-      await _processAiQuery();
-
-      _isAiQueryProcessing = false;
-      _buttonPressStartTime = null;
-      _voiceCommandBuffer = [];
-    } else {
-      // First click - start AI query
-      debugPrint("Short Press (State 1): Starting AI Query");
-      HapticFeedback.mediumImpact(); // Confirm start (Phone)
-      _bleService.triggerHaptic(2); // Confirm start (Omi - Medium 50ms)
-      _buttonPressStartTime = DateTime.now();
-      _isHoldToAskActive = true;
-      _aiQueryTranscript = '';
-
-      _isCollectingVoiceCommand = true;
-      _voiceCommandBuffer = [];
-
-      if (!_isListening) {
-        await _bleService.startAudioStream();
-        if (_audioSubscription == null) {
-          _audioSubscription = _bleService.audioStream.listen(
-            _handleOmiAudioData,
-          );
-        }
-        startListening();
-      }
-
-      notifyListeners();
-    }
-  }
-
-  // === Talking to Claude (pendant triple tap) ===
-
-  static const talkQuietAfterSpeech = Duration(milliseconds: 1500);
-  static const talkIdleTimeout = Duration(seconds: 30);
-  static const _speechChannel = MethodChannel('omilocal/speech');
-
-  bool _isTalkActive = false;
-  bool get isTalkActive => _isTalkActive;
-
-  /// "Listening", "Thinking" or "Speaking" while talking to Claude.
-  String _talkStatus = '';
-  String get talkStatus => _talkStatus;
-  String _talkLastQuestion = '';
-  String get talkLastQuestion => _talkLastQuestion;
-  String _talkLastReply = '';
-  String get talkLastReply => _talkLastReply;
-
-  ClaudeTalk? _talk;
-  String _talkHeard = '';
-  bool _talkBusy = false; // thinking or speaking: what the pendant hears is ignored
-  bool _talkSending = false;
-  Timer? _talkQuietTimer;
-  Timer? _talkIdleTimer;
-
-  /// Starts a talk from the app (the Live tab button) as a triple tap would.
-  Future<void> toggleTalk() => _isTalkActive ? _endTalk('button') : _startTalk();
-
-  Future<void> _startTalk() async {
-    if (SettingsService.claudeApiKey.isEmpty) {
-      dlog('talk: no Claude API key');
-      _bleService.triggerHaptic(1);
-      NotificationService().showAiResponse('Add a Claude API key in Settings to talk to Claude.');
-      return;
-    }
-    if (_isReminderCaptureActive) await _finishReminderCapture();
-    // Words spoken before the taps belong to the conversation.
-    await _flushTranscribers();
-    _talk = ClaudeTalk();
-    _talkHeard = '';
-    _talkLastQuestion = '';
-    _talkLastReply = '';
-    _talkBusy = false;
-    _isTalkActive = true;
-    _talkStatus = 'Listening';
-    HapticFeedback.mediumImpact();
-    _bleService.triggerHaptic(2);
-    dlog('talk: started (listening=$_isListening)');
-    if (!_isListening) {
-      try {
-        await startListening();
-      } catch (e) {
-        dlog('talk: could not start listening: $e');
-      }
-    }
-    _armTalkIdle();
-    notifyListeners();
-  }
-
-  void _armTalkIdle() {
-    _talkIdleTimer?.cancel();
-    _talkIdleTimer = Timer(talkIdleTimeout, () => _endTalk('quiet for ${talkIdleTimeout.inSeconds} s'));
-  }
-
-  void _onTalkSpeech(List<TranscriptSegment> segments) {
-    if (_talkBusy) return; // Claude's own voice, or words while it thinks
-    for (final s in segments) {
-      final t = s.text.trim();
-      if (t.isNotEmpty) _talkHeard += ' $t';
-    }
-    if (_talkHeard.trim().isEmpty) return;
-    _talkIdleTimer?.cancel();
-    _talkQuietTimer?.cancel();
-    _talkQuietTimer = Timer(talkQuietAfterSpeech, _sendTalk);
-    notifyListeners();
-  }
-
-  Future<void> _sendTalk() async {
-    if (!_isTalkActive || _talkBusy || _talkSending) return;
-    _talkSending = true;
-    try {
-      await _flushTranscribers(); // the last words of the question
-    } finally {
-      _talkSending = false;
-    }
-    if (!_isTalkActive || _talkBusy) return;
-    _talkQuietTimer?.cancel();
-    final question = _talkHeard.trim();
-    _talkHeard = '';
-    if (question.isEmpty) return;
-    _talkBusy = true;
-    _talkLastQuestion = question;
-    _talkStatus = 'Thinking';
-    _bleService.triggerHaptic(1);
-    notifyListeners();
-    final sw = Stopwatch()..start();
-    String reply;
-    try {
-      reply = await _talk!.say(question);
-      dlog('talk: asked ${question.length} chars, reply ${reply.length} chars in ${sw.elapsedMilliseconds} ms');
-    } catch (e) {
-      dlog('talk: failed after ${sw.elapsedMilliseconds} ms: $e');
-      reply = e is ClaudeException ? e.message : "Sorry, something went wrong.";
-    }
-    if (!_isTalkActive) return; // ended while Claude was thinking
-    _talkLastReply = reply;
-    _talkStatus = 'Speaking';
-    notifyListeners();
-    await _speak(reply);
-    if (!_isTalkActive) return;
-    // Drop what the pendant picked up of the reply before listening again.
-    await Future.delayed(const Duration(milliseconds: 400));
-    await _flushTranscribers();
-    _talkHeard = '';
-    _talkBusy = false;
-    _talkStatus = 'Listening';
-    _armTalkIdle();
-    notifyListeners();
-  }
-
-  Future<void> _speak(String text) async {
-    try {
-      await _speechChannel.invokeMethod('speak', text);
-    } catch (e) {
-      dlog('talk: speech failed: $e');
-      NotificationService().showAiResponse(text);
-    }
-  }
-
-  Future<void> _endTalk(String why) async {
-    if (!_isTalkActive) return;
-    _talkQuietTimer?.cancel();
-    _talkIdleTimer?.cancel();
-    _talkBusy = true; // words still in the transcriber are dropped, not saved
-    try {
-      await _speechChannel.invokeMethod('stop');
-    } catch (_) {}
-    await _flushTranscribers();
-    final turns = (_talk?.messages.length ?? 0) ~/ 2;
-    _talk?.close();
-    _talk = null;
-    _isTalkActive = false;
-    _talkBusy = false;
-    _talkHeard = '';
-    _talkStatus = '';
-    HapticFeedback.lightImpact();
-    _bleService.triggerHaptic(1);
-    dlog('talk: ended ($why, $turns turns)');
-    notifyListeners();
-  }
-
   // Audio Data Handler for Omi device (Opus encoded)
   void _handleOmiAudioData(Uint8List audioData) {
     // Omi device audio has a 3-byte header that needs to be trimmed
@@ -1628,8 +1452,6 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     // speech for the conversation's second pass.
     if (_isReminderCaptureActive) {
       _reminderFrames.add(Uint8List.fromList(trimmedAudio));
-    } else if (_isTalkActive) {
-      // Talking to Claude: not part of the conversation, so not kept.
     } else if (_liveAudio != null &&
         SettingsService.refineEnabled &&
         _currentConversation != null &&
