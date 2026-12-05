@@ -30,34 +30,16 @@ class ClaudeException implements Exception {
 
 /// The request body for one turn. [messages] is the whole conversation so far,
 /// assistant turns exactly as the API returned them.
-Map<String, dynamic> claudeRequest(List<Map<String, dynamic>> messages,
-        {DateTime? now, int maxTokens = 2048}) =>
-    {
+Map<String, dynamic> claudeRequest(List<Map<String, dynamic>> messages, {int maxTokens = 2048}) => {
       'model': claudeModel,
       // Spoken replies are short by design; this only caps a runaway answer.
       'max_tokens': maxTokens,
-      // The API knows nothing about the moment it's asked in; the phone does.
-      'system': '$claudeVoiceSystem\n${claudeNowLine(now ?? DateTime.now())}',
+      'system': claudeVoiceSystem,
       // Low effort answers conversational questions quickly.
       'output_config': {'effort': 'low'},
       'fallbacks': 'default',
       'messages': messages,
     };
-
-const _weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-const _months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September',
-    'October', 'November', 'December'];
-
-/// "It is now Saturday, December 5, 2026, 4:12 PM (CST, UTC-6)."
-String claudeNowLine(DateTime now) {
-  final h = now.hour % 12 == 0 ? 12 : now.hour % 12;
-  final m = now.minute.toString().padLeft(2, '0');
-  final off = now.timeZoneOffset;
-  final offH = off.inMinutes ~/ 60, offM = (off.inMinutes % 60).abs();
-  final utc = 'UTC${off.isNegative ? '-' : '+'}${offH.abs()}${offM == 0 ? '' : ':${offM.toString().padLeft(2, '0')}'}';
-  return 'It is now ${_weekdays[now.weekday - 1]}, ${_months[now.month - 1]} ${now.day}, ${now.year}, '
-      '$h:$m ${now.hour < 12 ? 'AM' : 'PM'} (${now.timeZoneName}, $utc).';
-}
 
 /// The text to speak from a Messages API response.
 String claudeReplyText(Map<String, dynamic> response) {
