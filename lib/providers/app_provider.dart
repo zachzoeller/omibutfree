@@ -1509,12 +1509,13 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     _talkHeard = '';
     _talkLastQuestion = '';
     _talkLastReply = '';
-    _talkBusy = false;
+    _talkBusy = true; // until the spoken cue is done
     _isTalkActive = true;
     _talkStatus = 'Listening';
     HapticFeedback.mediumImpact();
     _bleService.triggerHaptic(2);
     dlog('talk: started (listening=$_isListening)');
+    notifyListeners();
     if (!_isListening) {
       try {
         await startListening();
@@ -1522,6 +1523,12 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         dlog('talk: could not start listening: $e');
       }
     }
+    // Say so out loud: the pendant's buzz is easy to miss.
+    await _speak('Claude here.');
+    if (!_isTalkActive) return;
+    await _flushTranscribers(); // drop the cue the pendant heard
+    _talkHeard = '';
+    _talkBusy = false;
     _armTalkIdle();
     notifyListeners();
   }
@@ -1588,33 +1595,44 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   }
 
   Future<void> _speak(String text) async {
+    final sw = Stopwatch()..start();
     try {
       await _speechChannel.invokeMethod('speak', text);
+      dlog('talk: spoke ${text.length} chars in ${sw.elapsedMilliseconds} ms');
     } catch (e) {
       dlog('talk: speech failed: $e');
       NotificationService().showAiResponse(text);
     }
   }
 
+  bool _talkEnding = false;
+
   Future<void> _endTalk(String why) async {
-    if (!_isTalkActive) return;
+    if (!_isTalkActive || _talkEnding) return;
+    _talkEnding = true;
     _talkQuietTimer?.cancel();
     _talkIdleTimer?.cancel();
     _talkBusy = true; // words still in the transcriber are dropped, not saved
+    final turns = (_talk?.messages.length ?? 0) ~/ 2;
+    final thinking = _talkStatus == 'Thinking';
+    _talk?.close(); // cancels a question still waiting for its answer
+    _talk = null;
     try {
       await _speechChannel.invokeMethod('stop');
     } catch (_) {}
+    HapticFeedback.lightImpact();
+    _bleService.triggerHaptic(1);
+    dlog('talk: ended ($why, $turns turns${thinking ? ', answer cancelled' : ''})');
+    _talkStatus = 'Ending';
+    notifyListeners();
+    // Said while still "talking", so the pendant hearing it isn't recorded.
+    await _speak(thinking ? 'Cancelled. Bye.' : 'Bye.');
     await _flushTranscribers();
-    final turns = (_talk?.messages.length ?? 0) ~/ 2;
-    _talk?.close();
-    _talk = null;
     _isTalkActive = false;
+    _talkEnding = false;
     _talkBusy = false;
     _talkHeard = '';
     _talkStatus = '';
-    HapticFeedback.lightImpact();
-    _bleService.triggerHaptic(1);
-    dlog('talk: ended ($why, $turns turns)');
     notifyListeners();
   }
 
