@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 /// Sherpa-ONNX transcription service with real-time streaming ASR
 /// Using streaming-zipformer-en-20M model for English
 import 'debug_log.dart';
@@ -84,7 +85,7 @@ class SherpaService {
     return _getModelDir();
   }
 
-  static sherpa.OnlineRecognizerConfig recognizerConfig(String modelDir) {
+  static sherpa.OnlineRecognizerConfig recognizerConfig(String modelDir, {int threads = 2}) {
     return sherpa.OnlineRecognizerConfig(
       model: sherpa.OnlineModelConfig(
         transducer: sherpa.OnlineTransducerModelConfig(
@@ -94,7 +95,7 @@ class SherpaService {
         ),
         tokens: '$modelDir/tokens.txt',
         debug: false,
-        numThreads: 2,
+        numThreads: threads,
       ),
       enableEndpoint: true,
     );
@@ -234,6 +235,10 @@ class SherpaService {
             onTranscript?.call([seg]);
           case 'flushed':
             _flushes.remove(m[1] as int)?.complete();
+          case 'stat':
+            final fed = m[1] as int, skipped = m[2] as int;
+            dlog('live: last ${(fed / sampleRate).round()} s, skipped ${(100 * skipped / fed).round()}% as quiet '
+                '(level ${(m[3] as double).toStringAsFixed(4)})');
         }
       });
       _inbox = inbox;
@@ -330,11 +335,16 @@ void _liveWorkerMain(List<Object?> args) {
   final main = args[0] as SendPort;
   try {
     sherpa.initBindings(args[2] as String?);
-    final recognizer = sherpa.OnlineRecognizer(SherpaService.recognizerConfig(args[1] as String));
+    // One thread: in the background iOS runs the app on the slow cores and
+    // ends it above 80% CPU over a minute; two threads mostly add overhead.
+    final recognizer = sherpa.OnlineRecognizer(SherpaService.recognizerConfig(args[1] as String, threads: 1));
     var stream = recognizer.createStream();
     var fed = 0;
     var utteranceStart = 0;
     const rate = SherpaService.sampleRate;
+    final gate = QuietGate(rate);
+    var statFed = 0, statSkipped = 0;
+    const statNextAt = rate * 60;
 
     void silence(double seconds) =>
         stream.acceptWaveform(sampleRate: rate, samples: Float32List((rate * seconds).round()));
@@ -358,6 +368,7 @@ void _liveWorkerMain(List<Object?> args) {
             stream = recognizer.createStream();
             fed = 0;
             utteranceStart = 0;
+            gate.reset();
             silence(SherpaService.leadInSeconds);
           case 'audio':
             final bytes = (m[1] as TransferableTypedData).materialize().asUint8List();
@@ -367,10 +378,27 @@ void _liveWorkerMain(List<Object?> args) {
             for (var i = 0; i < n; i++) {
               samples[i] = bd.getInt16(i * 2, Endian.little) / 32768.0;
             }
-            stream.acceptWaveform(sampleRate: rate, samples: samples);
+            final pass = gate.take(samples);
             fed += n;
-            while (recognizer.isReady(stream)) {
-              recognizer.decode(stream);
+            statFed += n;
+            if (pass == null) {
+              statSkipped += n; // a long quiet stretch: skip decoding it
+            } else {
+              if (pass.length > n && recognizer.getResult(stream).text.trim().isEmpty) {
+                // Speech after a quiet stretch: the utterance starts with
+                // the pre-roll, not where the last one ended.
+                recognizer.reset(stream);
+                utteranceStart = fed - pass.length;
+              }
+              stream.acceptWaveform(sampleRate: rate, samples: pass);
+              while (recognizer.isReady(stream)) {
+                recognizer.decode(stream);
+              }
+            }
+            if (statFed >= statNextAt) {
+              main.send(['stat', statFed, statSkipped, gate.level]);
+              statFed = 0;
+              statSkipped = 0;
             }
             if (recognizer.isEndpoint(stream)) {
               final text = recognizer.getResult(stream).text;
@@ -398,5 +426,68 @@ void _liveWorkerMain(List<Object?> args) {
     main.send(['ready', inbox.sendPort]);
   } catch (e) {
     main.send(['error', '$e']);
+  }
+}
+
+/// Skips decoding long quiet stretches, which is most of a day: Kroko costs
+/// the same CPU for silence as for speech. Audio passes while anything louder
+/// than [threshold] was heard in the last [holdSeconds] (enough trailing
+/// quiet for Kroko to close the utterance). While skipping, the last
+/// [prerollSeconds] are kept and sent ahead of the next loud chunk so the
+/// first word isn't clipped.
+class QuietGate {
+  QuietGate(this.rate, {this.threshold = 0.004, double holdSeconds = 3, double prerollSeconds = 0.5})
+      : _hold = (rate * holdSeconds).round(),
+        _preroll = (rate * prerollSeconds).round();
+
+  final int rate;
+  final double threshold;
+  final int _hold, _preroll;
+  int _sinceLoud = 0;
+  final List<Float32List> _kept = [];
+  int _keptLen = 0;
+
+  /// RMS of the latest chunk, for the log.
+  double level = 0;
+
+  void reset() {
+    _sinceLoud = 0;
+    _kept.clear();
+    _keptLen = 0;
+  }
+
+  /// Audio to decode for [samples]: null to skip, or [samples] preceded by
+  /// the pre-roll when speech resumes after a skipped stretch.
+  Float32List? take(Float32List samples) {
+    var sum = 0.0;
+    for (final s in samples) {
+      sum += s * s;
+    }
+    level = samples.isEmpty ? 0 : math.sqrt(sum / samples.length);
+    final loud = level >= threshold;
+    final skipping = _sinceLoud >= _hold;
+    if (loud) {
+      _sinceLoud = 0;
+    } else {
+      _sinceLoud += samples.length;
+    }
+    if (!loud && skipping) {
+      _kept.add(samples);
+      _keptLen += samples.length;
+      while (_kept.isNotEmpty && _keptLen - _kept.first.length >= _preroll) {
+        _keptLen -= _kept.removeAt(0).length;
+      }
+      return null;
+    }
+    if (_kept.isEmpty) return samples;
+    final out = Float32List(_keptLen + samples.length);
+    var o = 0;
+    for (final k in _kept) {
+      out.setAll(o, k);
+      o += k.length;
+    }
+    out.setAll(o, samples);
+    reset();
+    return out;
   }
 }

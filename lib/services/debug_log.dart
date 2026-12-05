@@ -31,7 +31,7 @@ class DebugLog {
         log('heartbeat');
         if (++ticks >= 90) {
           t.cancel();
-          _heartbeat = Timer.periodic(const Duration(minutes: 1), (_) => log('heartbeat'));
+          _heartbeat = Timer.periodic(const Duration(minutes: 1), (_) => log('heartbeat ${_cpuPercent()}'));
         }
       });
     } catch (e) {
@@ -48,6 +48,27 @@ class DebugLog {
       return '${f() ~/ (1024 * 1024)}';
     } catch (_) {
       return '?';
+    }
+  }
+
+  static int? _lastCpuUs;
+  static DateTime? _lastCpuAt;
+
+  /// The app's CPU use since the last call, as % of one core. iOS ends a
+  /// background app above 80% over a minute.
+  static String _cpuPercent() {
+    try {
+      final clock = DynamicLibrary.process().lookupFunction<UnsignedLong Function(), int Function()>('clock');
+      final us = clock(); // microseconds of CPU time on Darwin
+      final now = DateTime.now();
+      final prev = _lastCpuUs, at = _lastCpuAt;
+      _lastCpuUs = us;
+      _lastCpuAt = now;
+      if (prev == null || at == null) return 'cpu=?';
+      final wall = now.difference(at).inMicroseconds;
+      return 'cpu=${(100 * (us - prev) / wall).round()}%';
+    } catch (_) {
+      return 'cpu=?';
     }
   }
 
