@@ -17,6 +17,14 @@ void main() {
     expect(body.containsKey('thinking'), isFalse);
   });
 
+  test('the system prompt says when it is', () {
+    final line = claudeNowLine(DateTime(2026, 12, 5, 16, 7));
+    expect(line, startsWith('It is now Saturday, December 5, 2026, 4:07 PM ('));
+    expect(claudeNowLine(DateTime(2026, 12, 6, 0, 30)), contains('Sunday, December 6, 2026, 12:30 AM'));
+    final body = claudeRequest([], now: DateTime(2026, 12, 5, 9, 0));
+    expect(body['system'], contains('Saturday, December 5, 2026, 9:00 AM'));
+  });
+
   test('reply text joins text blocks and skips thinking and fallback blocks', () {
     expect(
       claudeReplyText({
