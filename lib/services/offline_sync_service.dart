@@ -61,9 +61,24 @@ class OfflineSyncService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// A connect that arrived while other offline work was running: handled
+  /// as soon as that work ends (it used to be dropped, so the pendant's clock
+  /// and stored audio waited for the next reconnect).
+  (BleService, String)? _waitingConnect;
+
+  void _runWaitingConnect() {
+    final w = _waitingConnect;
+    _waitingConnect = null;
+    if (w != null) unawaited(onConnected(w.$1, deviceKey: w.$2));
+  }
+
   /// Call when the pendant connects.
   Future<void> onConnected(BleService ble, {required String deviceKey}) async {
-    if (_running) return;
+    if (_running) {
+      dlog('offline: connect while busy, queued');
+      _waitingConnect = (ble, deviceKey);
+      return;
+    }
     _running = true;
     _lastError = '';
     try {
@@ -96,6 +111,7 @@ class OfflineSyncService extends ChangeNotifier {
       _running = false;
       _set('');
       await refreshPending();
+      _runWaitingConnect();
     }
   }
 
@@ -111,6 +127,7 @@ class OfflineSyncService extends ChangeNotifier {
       _running = false;
       _set('');
       await refreshPending();
+      _runWaitingConnect();
     }
   }
 
