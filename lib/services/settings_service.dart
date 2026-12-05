@@ -25,6 +25,12 @@ class SettingsService {
   static Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
     await _migrateLegacySettings();
+    // Talk to Claude was removed (2026-12-05): erase its Anthropic API key.
+    try {
+      await _secure.delete(key: 'claude_api_key');
+    } catch (e) {
+      debugPrint('Keychain delete failed for claude_api_key: $e');
+    }
     for (final key in _secretKeys) {
       try {
         final value = await _secure.read(key: key);
