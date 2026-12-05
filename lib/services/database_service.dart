@@ -17,7 +17,7 @@ class OutboxEntry {
 class DatabaseService {
   static Database? _database;
   static const String _dbName = 'omi_local.db';
-  static const int _dbVersion = 4; // 4: NAS sync outbox + triggers
+  static const int _dbVersion = 5; // 4: NAS sync outbox + triggers; 5: conversation_ai
 
   /// Tests point this at a temp file or inMemoryDatabasePath.
   @visibleForTesting
@@ -99,6 +99,13 @@ class DatabaseService {
     }
   }
 
+  /// LLM summaries pulled from the NAS. Not a synced table (no triggers), so
+  /// saving one never sends anything back.
+  static Future<void> _createAiTable(DatabaseExecutor db) async {
+    await db.execute(
+        'CREATE TABLE IF NOT EXISTS conversation_ai (id TEXT PRIMARY KEY, enriched_at TEXT NOT NULL, data TEXT NOT NULL)');
+  }
+
   static Future<Database> _initDatabase() async {
     final path = pathOverride ?? join(await getDatabasesPath(), _dbName);
 
@@ -148,6 +155,7 @@ class DatabaseService {
           )
         ''');
         await _createSyncTables(db);
+        await _createAiTable(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -178,6 +186,7 @@ class DatabaseService {
           await _createSyncTables(db);
           await _backfillOutbox(db);
         }
+        if (oldVersion < 5) await _createAiTable(db);
       },
     );
   }
@@ -282,23 +291,18 @@ class DatabaseService {
     onChange?.call();
   }
 
+  static const _withAi =
+      'SELECT c.*, a.data AS ai_data FROM conversations c LEFT JOIN conversation_ai a ON a.id = c.id';
+
   static Future<List<Conversation>> getConversations({int limit = 50}) async {
     final db = await database;
-    final rows = await db.query(
-      'conversations',
-      orderBy: 'created_at DESC',
-      limit: limit,
-    );
+    final rows = await db.rawQuery('$_withAi ORDER BY c.created_at DESC LIMIT ?', [limit]);
     return rows.map((row) => Conversation.fromDbRow(row)).toList();
   }
 
   static Future<Conversation?> getConversation(String id) async {
     final db = await database;
-    final rows = await db.query(
-      'conversations',
-      where: 'id = ?',
-      whereArgs: [id],
-    );
+    final rows = await db.rawQuery('$_withAi WHERE c.id = ?', [id]);
     if (rows.isEmpty) return null;
     return Conversation.fromDbRow(rows.first);
   }
@@ -306,7 +310,33 @@ class DatabaseService {
   static Future<void> deleteConversation(String id) async {
     final db = await database;
     await db.delete('conversations', where: 'id = ?', whereArgs: [id]);
+    await db.delete('conversation_ai', where: 'id = ?', whereArgs: [id]);
     onChange?.call();
+  }
+
+  /// Saves LLM summaries from the NAS (items of GET /v1/enrichment). Only
+  /// finished ones are kept; a "skipped" or "failed" one clears any old row.
+  /// Returns how many conversations changed.
+  static Future<int> saveAiSummaries(List<Map<String, dynamic>> items) async {
+    final db = await database;
+    var changed = 0;
+    await db.transaction((txn) async {
+      for (final it in items) {
+        final id = it['id'];
+        if (id is! String) continue;
+        if (it['status'] == 'done') {
+          final data = jsonEncode(it);
+          final old = await txn.query('conversation_ai', columns: ['data'], where: 'id = ?', whereArgs: [id]);
+          if (old.isNotEmpty && old.first['data'] == data) continue;
+          await txn.insert('conversation_ai', {'id': id, 'enriched_at': it['enriched_at'] ?? '', 'data': data},
+              conflictAlgorithm: ConflictAlgorithm.replace);
+          changed++;
+        } else {
+          changed += await txn.delete('conversation_ai', where: 'id = ?', whereArgs: [id]);
+        }
+      }
+    });
+    return changed;
   }
 
   static Future<String> getAllConversationsContext({int limit = 10}) async {

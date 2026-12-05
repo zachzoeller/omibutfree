@@ -33,6 +33,9 @@ class FakeNas {
   final auth = <String?>[];
   int status = 200;
   int healthChecks = 0;
+  /// LLM summaries served at GET /v1/enrichment, and the `since` of each pull.
+  final summaries = <Map<String, dynamic>>[];
+  final pulls = <String?>[];
   final uploads = <String, int>{}; // path → bytes
   String Function(Map<String, dynamic> item) itemStatus = (_) => 'applied';
   Future<void> Function()? beforeReply;
@@ -48,6 +51,15 @@ class FakeNas {
         auth.add(req.headers.value('authorization'));
         req.response.statusCode = status;
         req.response.write('{"ok":true}');
+        await req.response.close();
+        return;
+      }
+      if (req.method == 'GET' && req.uri.path == '/v1/enrichment') {
+        final since = req.uri.queryParameters['since'];
+        pulls.add(since);
+        final items = summaries.where((s) => since == null || (s['enriched_at'] as String).compareTo(since) >= 0).toList();
+        req.response.statusCode = status;
+        req.response.write(jsonEncode({'ok': true, 'items': items, 'next': items.isEmpty ? since : items.last['enriched_at']}));
         await req.response.close();
         return;
       }
@@ -219,6 +231,51 @@ void main() {
       expect(SettingsService.lastSyncAt, isNotNull);
       expect(SettingsService.lastSyncError, isEmpty);
       expect(SyncService.instance.pendingCount, 0);
+    });
+
+    Map<String, dynamic> summary(String id, String at, {String status = 'done', String title = 'Tacos at noon'}) => {
+          'id': id, 'hash': 'h', 'model': 'qwen3:8b', 'enriched_at': at, 'status': status,
+          'meaningful': true, 'title': title, 'summary': 'They agreed on tacos.', 'category': 'social',
+          'topics': ['lunch'], 'people': ['Sam'],
+          'memories': [{'content': 'Sam likes tacos', 'category': 'preference'}],
+          'tasks': [{'title': 'Book the taco place', 'due': '2026-12-05', 'details': ''}],
+        };
+
+    test('pulls NAS summaries into their own table; the conversation itself is untouched and not re-sent', () async {
+      await DatabaseService.saveConversation(convo('c1', title: 'Conversation 2026-12-04 09:14'));
+      await DatabaseService.saveConversation(convo('c2'));
+      nas.summaries.addAll([summary('c1', '2026-12-05T10:00:00.000Z'), summary('c2', '2026-12-05T10:01:00.000Z', title: 'Other')]);
+      var refreshed = 0;
+      SyncService.instance.onSummaries = () => refreshed++;
+
+      expect(await SyncService.instance.syncNow(), isTrue);
+      expect(nas.pulls, [null]);
+      expect(refreshed, 1);
+      expect(await outbox(), isEmpty, reason: 'summaries never go back to the NAS');
+
+      final c1 = (await DatabaseService.getConversation('c1'))!;
+      expect(c1.title, 'Conversation 2026-12-04 09:14', reason: 'stored title unchanged');
+      expect(c1.displayTitle, 'Tacos at noon', reason: 'placeholder replaced for display');
+      expect(c1.displaySummary, 'Agreed on tacos.', reason: "the app's own summary wins");
+      expect(c1.ai!.tasks.single.due, '2026-12-05');
+      final c2 = (await DatabaseService.getConversation('c2'))!;
+      expect(c2.displayTitle, 'Lunch plans', reason: 'a real title is kept');
+      expect((await DatabaseService.getConversations()).where((c) => c.ai != null).length, 2);
+
+      // Next pull starts at the cursor; an unchanged re-send changes nothing.
+      expect(await SyncService.instance.syncNow(), isTrue);
+      expect(nas.pulls.last, '2026-12-05T10:01:00.000Z');
+      expect(refreshed, 1);
+
+      // Redone as "skipped" (e.g. the transcript shrank): the old summary goes away.
+      nas.summaries.add(summary('c1', '2026-12-05T11:00:00.000Z', status: 'skipped'));
+      expect(await SyncService.instance.syncNow(), isTrue);
+      expect((await DatabaseService.getConversation('c1'))!.ai, isNull);
+      expect(refreshed, 2);
+
+      await DatabaseService.deleteConversation('c2');
+      final db = await DatabaseService.database;
+      expect(await db.query('conversation_ai', where: 'id = ?', whereArgs: ['c2']), isEmpty);
     });
 
     test('a wrong token keeps everything queued and backs off', () async {

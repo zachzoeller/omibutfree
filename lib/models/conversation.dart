@@ -1,6 +1,7 @@
 /// Data models for Omi Local app
 
 import 'dart:convert';
+import 'ai_summary.dart';
 
 /// A single segment of transcribed speech
 class TranscriptSegment {
@@ -45,12 +46,27 @@ class Conversation {
   String summary;
   List<TranscriptSegment> segments;
 
+  /// The NAS's LLM summary, if any. Not part of the conversation itself:
+  /// never saved with it or synced back.
+  AiSummary? ai;
+
+  /// The app's own title, unless it's a placeholder and the NAS gave a better one.
+  String get displayTitle {
+    final a = ai;
+    if (isPlaceholderTitle(title) && a != null && a.title.isNotEmpty) return a.title;
+    return title;
+  }
+
+  /// The app's own summary, else the NAS's.
+  String get displaySummary => summary.isNotEmpty ? summary : (ai?.summary ?? '');
+
   Conversation({
     required this.id,
     required this.createdAt,
     this.title = '',
     this.summary = '',
     this.segments = const [],
+    this.ai,
   });
 
   String get transcript {
@@ -113,6 +129,7 @@ class Conversation {
       title: row['title'] ?? '',
       summary: row['summary'] ?? '',
       segments: segments,
+      ai: AiSummary.fromDb(row['ai_data']),
     );
   }
 }

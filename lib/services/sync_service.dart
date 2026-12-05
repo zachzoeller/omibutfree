@@ -199,6 +199,7 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
       }
 
       await _uploadAudio(url, token);
+      await _pullSummaries(url, token);
 
       // Nothing to send: still check the NAS answers, so "Last synced" always
       // means the NAS was reached, and a wrong token or Tailscale being off
@@ -232,6 +233,39 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   int _uploadedThisRun = 0;
+
+  /// Called when LLM summaries from the NAS changed (the app reloads its list).
+  VoidCallback? onSummaries;
+
+  static const _summaryCursorKey = 'ai_summary_cursor';
+
+  /// Pulls the NAS's LLM summaries made since the last pull. They're stored
+  /// apart from the conversations, so nothing goes back to the NAS. An older
+  /// omi-sync without the endpoint (404) is ignored.
+  Future<void> _pullSummaries(String url, String token) async {
+    var cursor = SettingsService.prefs.getString(_summaryCursorKey);
+    var changed = 0;
+    for (var page = 0; page < 50; page++) {
+      final uri = _uri(url, '/v1/enrichment').replace(queryParameters: {if (cursor != null) 'since': cursor});
+      final res = await client.get(uri, headers: _headers(token)).timeout(requestTimeout);
+      if (res.statusCode == 404) return;
+      if (res.statusCode == 401) throw const SyncException('NAS rejected the token');
+      if (res.statusCode != 200) throw SyncException('NAS answered HTTP ${res.statusCode} for summaries');
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      final items = (body['items'] as List? ?? const []).cast<Map<String, dynamic>>();
+      changed += await DatabaseService.saveAiSummaries(items);
+      final next = body['next'] as String?;
+      if (next != null) await SettingsService.prefs.setString(_summaryCursorKey, next);
+      // The server includes the item at the cursor again, so a page that
+      // doesn't move the cursor is the last one.
+      if (next == null || next == cursor || items.length < 200) break;
+      cursor = next;
+    }
+    if (changed > 0) {
+      debugPrint('NAS summaries: $changed conversation(s) updated');
+      onSummaries?.call();
+    }
+  }
 
   static final _audioName = RegExp(r'^(.+)__(\d+)\.ogg$');
 

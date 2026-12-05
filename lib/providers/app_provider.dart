@@ -13,6 +13,7 @@ import '../services/database_service.dart';
 import '../services/deepgram_service.dart';
 import '../services/ai_service.dart';
 import '../services/offline_sync_service.dart';
+import '../services/sync_service.dart';
 import '../services/reminder_alerts.dart';
 import '../services/reminder_parser.dart';
 import '../services/refine_service.dart';
@@ -874,7 +875,14 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
   // === Conversations Methods ===
 
+  /// Hooked up once: NAS summaries arriving refresh the list.
+  bool _summariesHooked = false;
+
   Future<void> loadConversations() async {
+    if (!_summariesHooked) {
+      _summariesHooked = true;
+      SyncService.instance.onSummaries = () => loadConversations();
+    }
     _conversations = await DatabaseService.getConversations();
     notifyListeners();
   }

@@ -1,6 +1,7 @@
 /// Conversation detail page with full transcript
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../models/ai_summary.dart';
 import '../models/conversation.dart';
 import '../providers/app_provider.dart';
 
@@ -21,7 +22,7 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
     return Scaffold(
       appBar: AppBar(
         title: Text(
-          widget.conversation.title.isNotEmpty ? widget.conversation.title : 'Conversation',
+          widget.conversation.displayTitle.isNotEmpty ? widget.conversation.displayTitle : 'Conversation',
         ),
         actions: [
           if (_selectedText.isNotEmpty)
@@ -78,10 +79,10 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
               ),
               const SizedBox(height: 16),
 
-              // Summary
-              if (widget.conversation.summary.isNotEmpty) ...[
-                const Text(
-                  'Summary',
+              // Summary (the app's own, else the NAS's LLM summary)
+              if (widget.conversation.displaySummary.isNotEmpty) ...[
+                Text(
+                  widget.conversation.summary.isNotEmpty ? 'Summary' : 'AI summary',
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
@@ -95,10 +96,11 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(color: Colors.deepPurple.withOpacity(0.3)),
                   ),
-                  child: Text(widget.conversation.summary),
+                  child: Text(widget.conversation.displaySummary),
                 ),
                 const SizedBox(height: 24),
               ],
+              if (widget.conversation.ai != null) ..._aiSection(context, widget.conversation.ai!),
 
               // Transcript
               Row(
@@ -124,6 +126,76 @@ class _ConversationDetailPageState extends State<ConversationDetailPage> {
         ),
       ),
     );
+  }
+
+  final Set<String> _added = {};
+
+  /// Category, topics, people, and the LLM's suggested tasks and memories,
+  /// each with a button to add it to Reminders or Memories.
+  List<Widget> _aiSection(BuildContext context, AiSummary ai) {
+    final grey = TextStyle(color: Colors.grey.shade400, fontSize: 13);
+    final details = [
+      ai.category,
+      if (ai.topics.isNotEmpty) ai.topics.join(', '),
+      if (ai.people.isNotEmpty) 'with ${ai.people.join(', ')}',
+    ].join(' · ');
+    Widget heading(String text) => Padding(
+          padding: const EdgeInsets.only(top: 8, bottom: 4),
+          child: Text(text, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        );
+    Widget addButton(String key, String tooltip, Future<void> Function() add) => _added.contains(key)
+        ? const Padding(padding: EdgeInsets.all(12), child: Icon(Icons.check, color: Colors.green))
+        : IconButton(
+            icon: const Icon(Icons.add_circle_outline),
+            tooltip: tooltip,
+            onPressed: () async {
+              await add();
+              if (!mounted) return;
+              setState(() => _added.add(key));
+            },
+          );
+    return [
+      Text(details, style: grey),
+      Text('Summarized by ${ai.model} on your NAS', style: grey.copyWith(fontSize: 11)),
+      if (ai.tasks.isNotEmpty) ...[
+        heading('Suggested tasks'),
+        for (final t in ai.tasks)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: Text(t.title),
+            subtitle: Text([if (t.due != null) 'due ${t.due}', if (t.details.isNotEmpty) t.details].join(' · ')),
+            trailing: addButton('task:${t.title}', 'Add to Reminders', () async {
+              final provider = context.read<AppProvider>();
+              final day = t.due == null ? null : DateTime.tryParse(t.due!);
+              // A day without a time: remind at 9 AM, if that's still ahead.
+              final due = day == null ? null : DateTime(day.year, day.month, day.day, 9);
+              await provider.addReminder(
+                title: t.title,
+                due: due != null && due.isAfter(DateTime.now()) ? due : null,
+                spokenText: t.details.isEmpty ? null : t.details,
+              );
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Added "${t.title}" to Reminders')));
+              }
+            }),
+          ),
+      ],
+      if (ai.memories.isNotEmpty) ...[
+        heading('Suggested memories'),
+        for (final m in ai.memories)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: Text(m.content),
+            subtitle: Text(m.category),
+            trailing: addButton('memory:${m.content}', 'Add to Memories', () async {
+              await context.read<AppProvider>().addMemory(m.content, sourceConversationId: widget.conversation.id);
+            }),
+          ),
+      ],
+      const SizedBox(height: 24),
+    ];
   }
 
   void _addAsMemory(BuildContext context) {

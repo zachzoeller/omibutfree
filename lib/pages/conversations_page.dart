@@ -93,8 +93,8 @@ class _ConversationsPageState extends State<ConversationsPage> {
     if (_searchQuery.isEmpty) return conversations;
     final query = _searchQuery.toLowerCase();
     return conversations.where((c) {
-      return c.title.toLowerCase().contains(query) ||
-             c.summary.toLowerCase().contains(query) ||
+      return c.displayTitle.toLowerCase().contains(query) ||
+             c.displaySummary.toLowerCase().contains(query) ||
              c.transcript.toLowerCase().contains(query);
     }).toList();
   }
@@ -284,16 +284,16 @@ class _ConversationTile extends StatelessWidget {
           )
         : null,
       title: Text(
-        conversation.title.isNotEmpty ? conversation.title : 'Untitled',
+        conversation.displayTitle.isNotEmpty ? conversation.displayTitle : 'Untitled',
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (conversation.summary.isNotEmpty)
+          if (conversation.displaySummary.isNotEmpty)
             Text(
-              conversation.summary,
+              conversation.displaySummary,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(color: Colors.grey.shade400),
@@ -314,6 +314,12 @@ class _ConversationTile extends StatelessWidget {
                 const SizedBox(width: 2),
                 Text(
                   conversation.formattedDuration,
+                  style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
+                ),
+              ],
+              if (conversation.ai != null) ...[
+                Text(
+                  ' • ${conversation.ai!.category}',
                   style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
                 ),
               ],
