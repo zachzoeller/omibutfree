@@ -158,9 +158,11 @@ class OfflineAudioProcessor {
 
   /// Processes every pending batch in [dir], oldest first. Returns the number
   /// of conversation saves (new conversations and appended pieces).
-  Future<int> processAll(Directory dir, {void Function(String status)? onStatus}) async {
+  Future<int> processAll(Directory dir,
+      {void Function(String status)? onStatus, bool Function()? shouldStop}) async {
     var saved = 0;
     for (final file in pendingRingFiles(dir)) {
+      if (shouldStop?.call() ?? false) break;
       onStatus?.call('Transcribing offline audio…');
       saved += await processFile(file);
     }

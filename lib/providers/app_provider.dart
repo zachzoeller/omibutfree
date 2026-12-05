@@ -204,6 +204,14 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         }
       }
       _liveAudio = LiveAudioRecorder(jobsDir.path);
+      // Relaunched by iOS in the background (Bluetooth state restoration):
+      // leave the heavy passes for when the app is opened.
+      final launchState = WidgetsBinding.instance.lifecycleState;
+      if (launchState == AppLifecycleState.paused || launchState == AppLifecycleState.hidden) {
+        dlog('app: started in the background ($launchState)');
+        RefineService.instance.paused = true;
+        offlineSync.paused = true;
+      }
       refine.configure(
         load: DatabaseService.getConversation,
         save: (c) => _summarizeAndSave(c, extractItems: false),
@@ -1529,11 +1537,13 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     if (state == AppLifecycleState.paused) {
       // Keep only what live recording needs in memory while in the background.
       RefineService.instance.paused = true;
+      offlineSync.paused = true;
       unawaited(ParakeetService.shutdown());
     }
     // iOS pauses CPU work in the background; finish offline audio on return.
     if (state == AppLifecycleState.resumed) {
       RefineService.instance.paused = false;
+      offlineSync.paused = false;
       unawaited(applyReminderActions());
       unawaited(offlineSync.processPending(deviceKey: SettingsService.savedDeviceId));
       unawaited(refine.process());

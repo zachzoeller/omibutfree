@@ -115,9 +115,15 @@ class OfflineSyncService extends ChangeNotifier {
     }
   }
 
+  /// Set while the app is in the background: transcribing stored audio runs
+  /// Kroko flat out next to live transcription, which pushes the app past
+  /// iOS's background CPU limit. Fetching from the pendant still happens;
+  /// transcribing waits (between batches) until the app is opened.
+  bool paused = false;
+
   /// Call at app start: finishes batches fetched earlier but not transcribed.
   Future<void> processPending({required String deviceKey}) async {
-    if (_running) return;
+    if (_running || paused) return;
     _running = true;
     try {
       await _process(deviceKey);
@@ -167,6 +173,10 @@ class OfflineSyncService extends ChangeNotifier {
   Future<void> _process(String deviceKey) async {
     final dir = await audioDir();
     if (pendingRingFiles(dir).isEmpty || _save == null) return;
+    if (paused) {
+      dlog('offline: ${pendingRingFiles(dir).length} batch(es) wait for the app to be opened');
+      return;
+    }
     dlog('offline: ${pendingRingFiles(dir).length} batch(es) to transcribe');
 
     final decoder = OpusDecoderService();
@@ -189,7 +199,10 @@ class OfflineSyncService extends ChangeNotifier {
           await tmp.rename(f.path);
         },
       );
-      await processor.processAll(dir, onStatus: (s) => _set(s));
+      final saved = await processor.processAll(dir, onStatus: (s) => _set(s), shouldStop: () => paused);
+      dlog(paused
+          ? 'offline: paused (app in background), ${pendingRingFiles(dir).length} batch(es) left'
+          : 'offline: transcribed, $saved conversation save(s)');
       unawaited(RefineService.instance.process());
     } finally {
       decoder.dispose();
