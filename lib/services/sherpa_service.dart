@@ -183,8 +183,17 @@ class SherpaService {
   static const double tailPaddingSeconds = 1.5; // Kroko decodes further behind the audio than the old model
 
   /// Initialize Sherpa-ONNX with the streaming model (in its worker).
-  Future<void> initialize() async {
-    if (_isInitialized) return;
+  /// Overlapping calls (connect and start-listening fire close together)
+  /// share one load: each used to spawn its own worker, and the replaced
+  /// ones kept a copy of the model in memory with nothing to stop them.
+  Future<void>? _initializing;
+
+  Future<void> initialize() {
+    if (_isInitialized) return Future.value();
+    return _initializing ??= _initialize().whenComplete(() => _initializing = null);
+  }
+
+  Future<void> _initialize() async {
     try {
       debugPrint('Initializing Sherpa-ONNX...');
       if (!await _isModelDownloaded()) {
