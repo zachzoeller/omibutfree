@@ -4,6 +4,7 @@
 /// app's resident memory, so memory pressure shows up before a kill.
 /// Kept small: trimmed to the last ~2000 lines at startup.
 import 'dart:async';
+import 'dart:ffi';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -20,7 +21,7 @@ class DebugLog {
         f.writeAsStringSync('${lines.skip(lines.length - 2000).join('\n')}\n');
       }
       _file = f.openSync(mode: FileMode.append);
-      log('---- app start ----');
+      log('---- app start ---- (iOS memory headroom ${_headroomMb()} MB)');
       // Memory every 2 s for the first 3 minutes after start (shows a climb
       // toward the iOS limit before a silent kill), then once a minute. A gap
       // in the minute beats while the app is in the background means iOS
@@ -35,6 +36,18 @@ class DebugLog {
       });
     } catch (e) {
       debugPrint('DebugLog init failed: $e');
+    }
+  }
+
+  /// What iOS still lets the app allocate before ending it (iOS only).
+  static String _headroomMb() {
+    if (!Platform.isIOS) return '?';
+    try {
+      final f = DynamicLibrary.process()
+          .lookupFunction<Size Function(), int Function()>('os_proc_available_memory');
+      return '${f() ~/ (1024 * 1024)}';
+    } catch (_) {
+      return '?';
     }
   }
 
