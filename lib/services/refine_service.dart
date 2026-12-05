@@ -149,6 +149,11 @@ class RefineService extends ChangeNotifier {
   Future<void> Function(Conversation c)? _save;
 
   bool _running = false;
+
+  /// Set while the app is in the background: the Parakeet pass needs about
+  /// 1 GB, which risks iOS ending the app mid-recording. Work stops between
+  /// pieces and resumes when the app is opened.
+  bool paused = false;
   String _status = '';
   int _pending = 0;
   int _refined = 0;
@@ -209,7 +214,7 @@ class RefineService extends ChangeNotifier {
 
   /// Works through the queue. Safe to call often.
   Future<void> process() async {
-    if (_running || _load == null || _save == null) return;
+    if (_running || paused || _load == null || _save == null) return;
     if (!SettingsService.refineEnabled) {
       await refreshPending();
       return;
@@ -236,7 +241,7 @@ class RefineService extends ChangeNotifier {
 
       decoder = OpusDecoderService();
       await decoder.initialize();
-      while (jobs.isNotEmpty) {
+      while (jobs.isNotEmpty && !paused) {
         final job = jobs.first;
         _set('Improving transcripts · ${jobs.length} left');
         await _run(job, decoder);
@@ -281,6 +286,18 @@ class RefineService extends ChangeNotifier {
     return true;
   }
 
+  /// Takes back the start counted by [_guard]: the job was paused, not failed.
+  void _unguard(RefineJob job) {
+    final marker = File('${job.file.path}.attempts');
+    if (!marker.existsSync()) return;
+    final tries = int.tryParse(marker.readAsStringSync().trim()) ?? 1;
+    if (tries <= 1) {
+      marker.deleteSync();
+    } else {
+      marker.writeAsStringSync('${tries - 1}', flush: true);
+    }
+  }
+
   Future<void> _finish(RefineJob job) async {
     if (job.file.existsSync()) await job.file.delete();
     final marker = File('${job.file.path}.attempts');
@@ -303,6 +320,12 @@ class RefineService extends ChangeNotifier {
     var total = 0;
     var offset = job.offsetSeconds;
     for (var start = 0; start < frames.length; start += chunkFrames) {
+      if (paused) {
+        // Pieces already done are saved; redoing them later gives the same text.
+        dlog('refine: paused (app in background)');
+        _unguard(job);
+        return;
+      }
       final end = start + chunkFrames < frames.length ? start + chunkFrames : frames.length;
       final pcm = BytesBuilder(copy: false);
       for (var i = start; i < end; i++) {

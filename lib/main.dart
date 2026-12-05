@@ -2,6 +2,7 @@ import 'dart:ui';
 import 'package:path_provider/path_provider.dart';
 import 'services/debug_log.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:provider/provider.dart';
 import 'services/settings_service.dart';
 import 'services/backup_exclusion.dart';
@@ -24,6 +25,10 @@ void main() async {
       dlog('Uncaught: $e\n$st');
       return false;
     };
+
+    // Let iOS relaunch the app in the background for the pendant (state
+    // restoration). Must come before any other Bluetooth call.
+    await FlutterBluePlus.setOptions(restoreState: true);
 
     // Initialize settings
     await SettingsService.init();

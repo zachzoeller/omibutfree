@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
+import 'debug_log.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'ring_protocol.dart';
 import 'ring_sync.dart';
@@ -102,6 +103,10 @@ class BleService {
   BluetoothCharacteristic? _audioCharacteristic;
   StreamSubscription? _audioSubscription;
   StreamSubscription? _connectionSubscription;
+  StreamSubscription? _buttonValueSubscription;
+
+  /// The pendant we hold a (pending) connection to, connected or not.
+  BluetoothDevice? _target;
 
   DeviceConnectionState _state = DeviceConnectionState.disconnected;
   DeviceConnectionState get state => _state;
@@ -203,70 +208,108 @@ class BleService {
     await FlutterBluePlus.stopScan();
   }
 
-  /// Connect to Omi device
+  /// Connect to the Omi pendant and keep it connected.
+  ///
+  /// Uses a pending (auto) connection: iOS holds the request open with no
+  /// time limit and reconnects by itself whenever the pendant is back in
+  /// range, even while the app is in the background or suspended. A dropped
+  /// link therefore comes back without the app having to scan, which iOS
+  /// doesn't allow in the background without a service filter. Only
+  /// [disconnect] cancels it.
   Future<bool> connect(BluetoothDevice device) async {
+    if (_target?.remoteId == device.remoteId && _connectionSubscription != null) {
+      // Already holding a connection or a pending one for this pendant.
+      return isConnected;
+    }
+    await _connectionSubscription?.cancel();
+    _target = device;
+    _setState(DeviceConnectionState.connecting);
+    dlog('ble: connecting to ${device.remoteId} (auto-reconnect)');
+
+    final ready = Completer<bool>();
+    _connectionSubscription = device.connectionState.listen((state) async {
+      if (state == BluetoothConnectionState.connected) {
+        final ok = await _setUp(device);
+        if (!ready.isCompleted) ready.complete(ok);
+      } else if (state == BluetoothConnectionState.disconnected) {
+        // The stream first replays the last known state; only a link that was
+        // up counts as lost.
+        if (_connectedDevice != null) _onDisconnected();
+      }
+    });
+
     try {
-      _state = DeviceConnectionState.connecting;
-      _stateController.add(_state);
+      await device.connect(autoConnect: true, mtu: null);
+    } catch (e) {
+      dlog('ble: connect request failed: $e');
+      await _connectionSubscription?.cancel();
+      _connectionSubscription = null;
+      _target = null;
+      _setState(DeviceConnectionState.disconnected);
+      return false;
+    }
 
-      await device.connect(timeout: const Duration(seconds: 10));
-      _connectedDevice = device;
+    // Wait a while for the pendant; if it's away, report disconnected but
+    // leave the pending connection in place to complete later.
+    final ok = await ready.future.timeout(const Duration(seconds: 15), onTimeout: () => false);
+    if (!ok && !isConnected) _setState(DeviceConnectionState.disconnected);
+    return ok;
+  }
 
-      // Listen for disconnection
-      _connectionSubscription = device.connectionState.listen((state) {
-        if (state == BluetoothConnectionState.disconnected) {
-          _onDisconnected();
-        }
-      });
-
-      // Discover services
+  /// Runs on every (re)connection: find the audio and button characteristics.
+  Future<bool> _setUp(BluetoothDevice device) async {
+    try {
       final services = await device.discoverServices();
-      
-      // Find audio characteristic
+
+      BluetoothCharacteristic? audio;
       for (var service in services) {
         if (service.uuid.str128 == omiServiceUuid.toLowerCase()) {
           for (var char in service.characteristics) {
             if (char.uuid.str128 == audioDataStreamCharacteristicUuid.toLowerCase()) {
-              _audioCharacteristic = char;
+              audio = char;
+              break;
+            }
+          }
+        }
+      }
+      if (audio == null) {
+        dlog('ble: audio characteristic not found');
+        await disconnect();
+        return false;
+      }
+
+      for (var service in services) {
+        if (service.uuid.str128 == buttonServiceUuid.toLowerCase()) {
+          for (var char in service.characteristics) {
+            if (char.uuid.str128 == buttonTriggerCharacteristicUuid.toLowerCase()) {
+              await _buttonValueSubscription?.cancel();
+              await char.setNotifyValue(true);
+              _buttonValueSubscription = char.onValueReceived.listen((value) {
+                if (value.isNotEmpty) _buttonController.add(value);
+              });
               break;
             }
           }
         }
       }
 
-      if (_audioCharacteristic == null) {
-        debugPrint('Audio characteristic not found');
-        await disconnect();
-        return false;
-      }
-
-      // Find and subscribe to button characteristic
-      for (var service in services) {
-        if (service.uuid.str128 == buttonServiceUuid.toLowerCase()) {
-          for (var char in service.characteristics) {
-             if (char.uuid.str128 == buttonTriggerCharacteristicUuid.toLowerCase()) {
-               await char.setNotifyValue(true);
-               char.onValueReceived.listen((value) {
-                 if (value.isNotEmpty) _buttonController.add(value);
-               });
-               debugPrint('Subscribed to button events');
-               break;
-             }
-          }
-        }
-      }
-
-      _state = DeviceConnectionState.connected;
-      _stateController.add(_state);
-      
-      debugPrint('Connected to Omi device');
+      _connectedDevice = device;
+      _audioCharacteristic = audio;
+      _setState(DeviceConnectionState.connected);
+      dlog('ble: connected');
       return true;
     } catch (e) {
-      debugPrint('Failed to connect: $e');
-      _state = DeviceConnectionState.disconnected;
-      _stateController.add(_state);
+      // Usually the link dropped again during setup; the pending connection
+      // brings it back and setup runs again.
+      dlog('ble: setup after connect failed: $e');
       return false;
     }
+  }
+
+  void _setState(DeviceConnectionState state) {
+    if (_state == state) return;
+    _state = state;
+    _stateController.add(state);
   }
 
   /// Set Microphone Gain (0-100)
@@ -428,30 +471,38 @@ class BleService {
     return null;
   }
 
-  /// Disconnect from device
+  /// Disconnect from the pendant and stop reconnecting to it.
   Future<void> disconnect() async {
     await stopAudioStream();
     await _connectionSubscription?.cancel();
     _connectionSubscription = null;
-    
+    await _buttonValueSubscription?.cancel();
+    _buttonValueSubscription = null;
+
     try {
-      await _connectedDevice?.disconnect();
+      // Also cancels the pending auto-reconnect.
+      await (_target ?? _connectedDevice)?.disconnect();
     } catch (e) {
       debugPrint('Error disconnecting: $e');
     }
-    
+
+    dlog('ble: disconnected by the app');
+    _target = null;
     _connectedDevice = null;
     _audioCharacteristic = null;
-    _state = DeviceConnectionState.disconnected;
-    _stateController.add(_state);
+    _setState(DeviceConnectionState.disconnected);
   }
 
+  /// The link dropped (out of range, pendant off, radio trouble). The pending
+  /// connection stays, so iOS reconnects when it can.
   void _onDisconnected() {
+    final reason = _connectedDevice?.disconnectReason;
+    dlog('ble: link lost (${reason?.code} ${reason?.description}); waiting for auto-reconnect');
+    _audioSubscription?.cancel();
+    _audioSubscription = null;
     _connectedDevice = null;
     _audioCharacteristic = null;
-    _state = DeviceConnectionState.disconnected;
-    _stateController.add(_state);
-    debugPrint('Device disconnected');
+    _setState(DeviceConnectionState.disconnected);
   }
 
   /// Get device information from Omi device

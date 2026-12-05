@@ -1476,8 +1476,15 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    dlog('app: $state (pendant ${_deviceState.name}, listening=$_isListening)');
+    if (state == AppLifecycleState.paused) {
+      // Keep only what live recording needs in memory while in the background.
+      RefineService.instance.paused = true;
+      unawaited(ParakeetService.shutdown());
+    }
     // iOS pauses CPU work in the background; finish offline audio on return.
     if (state == AppLifecycleState.resumed) {
+      RefineService.instance.paused = false;
       unawaited(applyReminderActions());
       unawaited(offlineSync.processPending(deviceKey: SettingsService.savedDeviceId));
       unawaited(refine.process());

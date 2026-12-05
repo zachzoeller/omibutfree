@@ -228,6 +228,17 @@ class ParakeetService {
     _worker = null;
   }
 
+  /// Frees the model (about 1 GB) once any request in progress is done, so
+  /// iOS is less likely to end the app while it records in the background.
+  static Future<void> shutdown() {
+    final done = _queue.then((_) {
+      if (_worker != null) dlog('parakeet: worker stopped (app in background)');
+      _stopWorker();
+    });
+    _queue = done;
+    return done;
+  }
+
   static Future<Object?> _request(String op, Uint8List pcm) {
     final done = Completer<Object?>();
     // Strictly one request at a time, in arrival order.

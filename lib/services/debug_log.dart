@@ -21,12 +21,17 @@ class DebugLog {
       }
       _file = f.openSync(mode: FileMode.append);
       log('---- app start ----');
-      // Memory every 2 s for the first 3 minutes after start: shows a climb
-      // toward the iOS limit before a silent kill.
+      // Memory every 2 s for the first 3 minutes after start (shows a climb
+      // toward the iOS limit before a silent kill), then once a minute. A gap
+      // in the minute beats while the app is in the background means iOS
+      // suspended it.
       var ticks = 0;
       _heartbeat = Timer.periodic(const Duration(seconds: 2), (t) {
         log('heartbeat');
-        if (++ticks >= 90) t.cancel();
+        if (++ticks >= 90) {
+          t.cancel();
+          _heartbeat = Timer.periodic(const Duration(minutes: 1), (_) => log('heartbeat'));
+        }
       });
     } catch (e) {
       debugPrint('DebugLog init failed: $e');
