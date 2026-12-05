@@ -358,7 +358,15 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   }
 
   /// Start continuous listening using Omi device
-  Future<void> startListening() async {
+  Future<void>? _startingListening;
+
+  Future<void> startListening() {
+    // Connect and the UI can both ask at once: start only one session.
+    if (_isListening) return Future.value();
+    return _startingListening ??= _startListening().whenComplete(() => _startingListening = null);
+  }
+
+  Future<void> _startListening() async {
     dlog('live: startListening');
     if (_deviceState != DeviceConnectionState.connected) {
       throw Exception('No Omi device connected');
@@ -366,6 +374,11 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     if (_isListening) return;
 
     _isUsingPhoneMic = false;
+
+    if (SettingsService.transcriptionMode == 'sherpa') {
+      await _startListeningWhileKrokoLoads();
+      return;
+    }
     await _startTranscriptionServices(useOpusEncoding: true);
 
     // Start audio stream from Omi device
@@ -384,6 +397,42 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     debugPrint(
       'Started continuous listening with Omi device (${SettingsService.transcriptionMode})',
     );
+  }
+
+  /// Starts the pendant's audio at once and loads Kroko meanwhile (up to a
+  /// minute); Kroko catches up on what was said. Waiting for the model first
+  /// meant no audio flowed, so a locked phone let iOS suspend the app before
+  /// the model was ready and recording never started.
+  Future<void> _startListeningWhileKrokoLoads() async {
+    final sherpa = SherpaService(
+      onTranscript: _onTranscriptReceived,
+      onError: (error) => debugPrint('Sherpa error: $error'),
+    );
+    _sherpaService = sherpa;
+    _isLoadingModel = true;
+
+    _opusDecoder = OpusDecoderService();
+    await _opusDecoder!.initialize();
+    await _bleService.startAudioStream();
+    _audioSubscription = _bleService.audioStream.listen(_handleOmiAudioData);
+    _isListening = true;
+    _startNewConversation();
+    notifyListeners();
+    dlog('live: pendant audio on, loading Kroko');
+
+    try {
+      await sherpa.initialize();
+      if (_sherpaService == sherpa) {
+        sherpa.startProcessing();
+      } else {
+        sherpa.dispose(); // listening stopped while it loaded
+      }
+    } catch (e) {
+      dlog('live: Kroko failed to load: $e');
+    } finally {
+      _isLoadingModel = false;
+      notifyListeners();
+    }
   }
 
   /// Start continuous listening using iPhone microphone

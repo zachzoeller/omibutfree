@@ -14,6 +14,13 @@ import 'transcript_text.dart';
 
 class SherpaService {
   bool _isInitialized = false;
+
+  /// Audio that arrives while the model is still loading is kept here and
+  /// transcribed once it's ready, so recording can start at once.
+  final List<Uint8List> _backlog = [];
+  int _backlogBytes = 0;
+  bool _buffering = true;
+  static const _maxBacklogBytes = 16000 * 2 * 300; // 5 minutes
   bool _isProcessing = false;
   
   final Function(List<TranscriptSegment>)? onTranscript;
@@ -251,13 +258,30 @@ class SherpaService {
     }
     _worker!.send(['start']);
     _isProcessing = true;
+    _buffering = false;
+    if (_backlog.isNotEmpty) {
+      dlog('live: transcribing ${(_backlogBytes / 32000).toStringAsFixed(0)} s recorded while Kroko loaded');
+      for (final b in _backlog) {
+        _worker!.send(['audio', TransferableTypedData.fromList([b])]);
+      }
+      _backlog.clear();
+      _backlogBytes = 0;
+    }
     debugPrint('Sherpa-ONNX processing started');
   }
 
   /// Add audio (PCM16, 16 kHz mono). Returns at once; decoding happens in
   /// the worker.
   void addAudio(Uint8List audioData) {
-    if (!_isProcessing || _worker == null || audioData.isEmpty) return;
+    if (audioData.isEmpty) return;
+    if (_buffering && !_isProcessing) {
+      if (_backlogBytes + audioData.length <= _maxBacklogBytes) {
+        _backlog.add(audioData);
+        _backlogBytes += audioData.length;
+      }
+      return;
+    }
+    if (!_isProcessing || _worker == null) return;
     _worker!.send(['audio', TransferableTypedData.fromList([audioData])]);
   }
 
@@ -285,6 +309,9 @@ class SherpaService {
   /// Dispose resources
   void dispose() {
     stopProcessing();
+    _buffering = false;
+    _backlog.clear();
+    _backlogBytes = 0;
     for (final c in _flushes.values) {
       if (!c.isCompleted) c.complete();
     }
