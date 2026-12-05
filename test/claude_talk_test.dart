@@ -6,11 +6,11 @@ import 'package:http/testing.dart';
 import 'package:omi_local/services/claude_service.dart';
 
 void main() {
-  test('request uses Opus 5.5, low effort, server fallbacks and the voice prompt', () {
+  test('request uses Sonnet 5.5, low effort, server fallbacks and the voice prompt', () {
     final body = claudeRequest([
       {'role': 'user', 'content': 'hi'},
     ]);
-    expect(body['model'], 'claude-opus-5-5');
+    expect(body['model'], 'claude-sonnet-5-5');
     expect(body['output_config'], {'effort': 'low'});
     expect(body['fallbacks'], 'default');
     expect(body['system'], contains('read aloud'));

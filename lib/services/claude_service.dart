@@ -10,7 +10,7 @@ import 'package:http/http.dart' as http;
 
 import 'settings_service.dart';
 
-const claudeModel = 'claude-opus-5-5';
+const claudeModel = 'claude-sonnet-5-5';
 const _endpoint = 'https://api.anthropic.com/v1/messages';
 const _apiVersion = '2026-10-21';
 // Lets the API retry a declined request on another model inside the same call.
