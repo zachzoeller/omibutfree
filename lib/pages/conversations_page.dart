@@ -56,7 +56,8 @@ class _ConversationsPageState extends State<ConversationsPage> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Delete Conversations'),
-        content: Text('Delete ${_selectedIds.length} conversation${_selectedIds.length > 1 ? 's' : ''}?'),
+        content: Text('Delete ${_selectedIds.length} conversation${_selectedIds.length > 1 ? 's' : ''}? '
+            'Memories and reminders added from ${_selectedIds.length > 1 ? 'them' : 'it'} are deleted too, here and on the NAS.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -347,6 +348,24 @@ class _ConversationTile extends StatelessWidget {
         padding: const EdgeInsets.only(right: 16),
         child: const Icon(Icons.delete, color: Colors.white),
       ),
+      confirmDismiss: (_) async =>
+          await showDialog<bool>(
+            context: context,
+            builder: (context) => AlertDialog(
+              title: const Text('Delete Conversation'),
+              content: const Text(
+                  'Delete this conversation? Memories and reminders added from it are deleted too, here and on the NAS.'),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+                TextButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  style: TextButton.styleFrom(foregroundColor: Colors.red),
+                  child: const Text('Delete'),
+                ),
+              ],
+            ),
+          ) ??
+          false,
       onDismissed: (_) => onDelete(),
       child: tile,
     );

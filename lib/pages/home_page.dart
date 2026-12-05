@@ -1,4 +1,6 @@
 /// Home page - device connection and live transcription
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/app_provider.dart';
@@ -532,18 +534,28 @@ class _DeviceTabState extends State<DeviceTab> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        'Listening...',
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          color: Colors.deepPurpleAccent,
+                      _Ticking(
+                        builder: (now) => Text(
+                          provider.listeningSince == null
+                              ? 'Listening...'
+                              : 'Listening · ${formatElapsed(now.difference(provider.listeningSince!))}',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: Colors.deepPurpleAccent,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
                         ),
                       ),
-                      Text(
-                        'Saves automatically after 2 min silence',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Colors.grey.shade400,
+                      _Ticking(
+                        builder: (now) => Text(
+                          provider.conversationSince == null
+                              ? 'Saves automatically after 2 min silence'
+                              : 'This conversation ${formatElapsed(now.difference(provider.conversationSince!))} · saves after 2 min silence',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Colors.grey.shade400,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
                         ),
                       ),
                     ],
@@ -748,6 +760,42 @@ class _DeviceTabState extends State<DeviceTab> {
     }
   }
 
+}
+
+/// "4:05" or "1:02:09".
+String formatElapsed(Duration d) {
+  if (d.isNegative) d = Duration.zero;
+  final h = d.inHours, m = d.inMinutes % 60, sec = d.inSeconds % 60;
+  String two(int n) => n.toString().padLeft(2, '0');
+  return h > 0 ? '$h:${two(m)}:${two(sec)}' : '$m:${two(sec)}';
+}
+
+/// Rebuilds its child once a second, for the recording timers.
+class _Ticking extends StatefulWidget {
+  final Widget Function(DateTime now) builder;
+  const _Ticking({required this.builder});
+
+  @override
+  State<_Ticking> createState() => _TickingState();
+}
+
+class _TickingState extends State<_Ticking> {
+  late final Timer _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(DateTime.now());
 }
 
 /// Pulsing red dot indicator for active recording

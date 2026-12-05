@@ -1,10 +1,40 @@
 /// Memories page - displays extracted facts from conversations
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../models/conversation.dart';
 import '../providers/app_provider.dart';
+import '../services/database_service.dart';
+import 'conversation_detail_page.dart';
 
-class MemoriesPage extends StatelessWidget {
+/// Memories whose text contains [query] (case ignored) and, if given, whose
+/// category is [category].
+List<Memory> filterMemories(List<Memory> all, String query, String? category) {
+  final q = query.trim().toLowerCase();
+  return [
+    for (final m in all)
+      if ((category == null || m.category == category) &&
+          (q.isEmpty || m.content.toLowerCase().contains(q)))
+        m,
+  ];
+}
+
+class MemoriesPage extends StatefulWidget {
   const MemoriesPage({super.key});
+
+  @override
+  State<MemoriesPage> createState() => _MemoriesPageState();
+}
+
+class _MemoriesPageState extends State<MemoriesPage> {
+  final _search = TextEditingController();
+  String _query = '';
+  String? _category;
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -87,13 +117,77 @@ class MemoriesPage extends StatelessWidget {
   }
 
   Widget _buildMemoriesList(BuildContext context, AppProvider provider, ThemeData theme) {
-    final memories = provider.memories;
-    
+    final categories = {for (final m in provider.memories) m.category}.toList()..sort();
+    if (_category != null && !categories.contains(_category)) _category = null;
+    final memories = filterMemories(provider.memories, _query, _category);
+    final titles = {for (final c in provider.conversations) c.id: c};
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          child: TextField(
+            controller: _search,
+            onChanged: (v) => setState(() => _query = v),
+            decoration: InputDecoration(
+              hintText: 'Search memories',
+              prefixIcon: const Icon(Icons.search),
+              suffixIcon: _query.isEmpty
+                  ? null
+                  : IconButton(
+                      icon: const Icon(Icons.clear),
+                      onPressed: () => setState(() {
+                        _search.clear();
+                        _query = '';
+                      }),
+                    ),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+              isDense: true,
+            ),
+          ),
+        ),
+        if (categories.length > 1)
+          SizedBox(
+            height: 48,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              children: [
+                for (final c in [null, ...categories])
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(c ?? 'All (${provider.memories.length})'),
+                      selected: _category == c,
+                      onSelected: (_) => setState(() => _category = c),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        Expanded(
+          child: memories.isEmpty
+              ? Center(
+                  child: Text(
+                    'No memories match.',
+                    style: TextStyle(color: theme.colorScheme.onSurface.withOpacity(0.6)),
+                  ),
+                )
+              : _buildList(context, provider, theme, memories, titles),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildList(BuildContext context, AppProvider provider, ThemeData theme, List<Memory> memories,
+      Map<String, Conversation> conversations) {
     return ListView.builder(
       padding: const EdgeInsets.all(16),
       itemCount: memories.length,
       itemBuilder: (context, index) {
         final memory = memories[index];
+        final sourceId = memory.sourceConversationId;
+        final source = sourceId == null ? null : conversations[sourceId];
         return Dismissible(
           key: Key(memory.id),
           direction: DismissDirection.endToStart,
@@ -134,12 +228,35 @@ class MemoriesPage extends StatelessWidget {
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          _formatDate(memory.createdAt),
+                          '${_formatDate(memory.createdAt)} · ${memory.category}',
                           style: TextStyle(
                             fontSize: 12,
                             color: theme.colorScheme.onSurface.withOpacity(0.4),
                           ),
                         ),
+                        if (sourceId != null)
+                          InkWell(
+                            onTap: () => _openSource(context, sourceId),
+                            child: Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.forum_outlined, size: 14, color: Color(0xFF6C5CE7)),
+                                  const SizedBox(width: 4),
+                                  Expanded(
+                                    child: Text(
+                                      source != null && source.displayTitle.isNotEmpty
+                                          ? source.displayTitle
+                                          : 'Source conversation',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 12, color: Color(0xFF6C5CE7)),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
                       ],
                     ),
                   ),
@@ -166,6 +283,17 @@ class MemoriesPage extends StatelessWidget {
         );
       },
     );
+  }
+
+  Future<void> _openSource(BuildContext context, String id) async {
+    final conversation = await DatabaseService.getConversation(id);
+    if (!context.mounted) return;
+    if (conversation == null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('That conversation was deleted.')));
+      return;
+    }
+    Navigator.push(context, MaterialPageRoute(builder: (_) => ConversationDetailPage(conversation: conversation)));
   }
 
   String _formatDate(DateTime date) {

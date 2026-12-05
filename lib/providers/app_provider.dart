@@ -81,6 +81,13 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   DateTime? _lastTranscriptTime;
   bool _hasActiveConversation = false;
 
+  /// When listening started, and when the current conversation's first words
+  /// came in; the Live tab shows timers from these.
+  DateTime? _listeningSince;
+  DateTime? get listeningSince => _listeningSince;
+  DateTime? _conversationSince;
+  DateTime? get conversationSince => _conversationSince;
+
   // Timer for connection polling
   Timer? _reconnectTimer;
   bool _isAutoReconnectEnabled = true;
@@ -399,6 +406,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     _audioSubscription = _bleService.audioStream.listen(_handleOmiAudioData);
 
     _isListening = true;
+    _listeningSince = DateTime.now();
     _startNewConversation();
     notifyListeners();
 
@@ -424,6 +432,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     await _bleService.startAudioStream();
     _audioSubscription = _bleService.audioStream.listen(_handleOmiAudioData);
     _isListening = true;
+    _listeningSince = DateTime.now();
     _startNewConversation();
     notifyListeners();
     dlog('live: pendant audio on, loading Kroko');
@@ -465,6 +474,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     );
 
     _isListening = true;
+    _listeningSince = DateTime.now();
     _startNewConversation();
     notifyListeners();
 
@@ -546,6 +556,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     );
     _liveSegments = [];
     _hasActiveConversation = false;
+    _conversationSince = null;
     _lastTranscriptTime = null;
     _cancelSilenceTimer();
     debugPrint('Started new conversation: ${_currentConversation!.id}');
@@ -581,6 +592,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     _liveSegments.addAll(segments);
     _lastTranscriptTime = DateTime.now();
     _hasActiveConversation = true;
+    _conversationSince ??= _lastTranscriptTime;
 
     // Reset silence timer
     _resetSilenceTimer();
@@ -922,6 +934,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     _opusDecoder = null;
 
     _isListening = false;
+    _listeningSince = null;
+    _conversationSince = null;
     _isUsingPhoneMic = false;
     _currentConversation = null;
     _liveSegments = [];
@@ -946,7 +960,20 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
   Future<void> deleteConversation(String id) async {
     await DatabaseService.deleteConversation(id);
+    // Audio still waiting on the phone: improve-transcript jobs and NAS uploads.
+    for (final dir in [await RefineService.jobsDir(), await OfflineSyncService.audioUploadDir()]) {
+      if (!dir.existsSync()) continue;
+      for (final f in dir.listSync().whereType<File>()) {
+        if (f.uri.pathSegments.last.startsWith('${id}__')) {
+          try {
+            f.deleteSync();
+          } catch (_) {}
+        }
+      }
+    }
     await loadConversations();
+    await loadMemories();
+    await loadTasks();
   }
 
   // === Chat Methods ===

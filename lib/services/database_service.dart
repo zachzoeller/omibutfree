@@ -307,10 +307,16 @@ class DatabaseService {
     return Conversation.fromDbRow(rows.first);
   }
 
+  /// Deletes a conversation and everything made from it: its AI summary and
+  /// the memories and reminders added from it (each deletion syncs to the NAS).
   static Future<void> deleteConversation(String id) async {
     final db = await database;
-    await db.delete('conversations', where: 'id = ?', whereArgs: [id]);
-    await db.delete('conversation_ai', where: 'id = ?', whereArgs: [id]);
+    await db.transaction((txn) async {
+      await txn.delete('conversations', where: 'id = ?', whereArgs: [id]);
+      await txn.delete('conversation_ai', where: 'id = ?', whereArgs: [id]);
+      await txn.delete('memories', where: 'source_conversation_id = ?', whereArgs: [id]);
+      await txn.delete('tasks', where: 'source_conversation_id = ?', whereArgs: [id]);
+    });
     onChange?.call();
   }
 
