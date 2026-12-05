@@ -600,6 +600,9 @@ class _DeviceTabState extends State<DeviceTab> {
           ),
         ),
 
+        // Talking to Claude (pendant triple tap)
+        if (SettingsService.claudeApiKey.isNotEmpty) _TalkCard(provider: provider),
+
         // Live transcript
         if (provider.liveSegments.isNotEmpty)
           Expanded(
@@ -760,6 +763,61 @@ class _DeviceTabState extends State<DeviceTab> {
     }
   }
 
+}
+
+/// Talk-to-Claude status: a button to start, and while talking what was
+/// heard and what Claude said.
+class _TalkCard extends StatelessWidget {
+  final AppProvider provider;
+  const _TalkCard({required this.provider});
+
+  @override
+  Widget build(BuildContext context) {
+    final muted = Theme.of(context).colorScheme.onSurface.withOpacity(0.6);
+    if (!provider.isTalkActive) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+        child: OutlinedButton.icon(
+          onPressed: provider.toggleTalk,
+          icon: const Icon(Icons.record_voice_over_outlined, size: 18),
+          label: const Text('Talk to Claude (or triple-tap the pendant)'),
+        ),
+      );
+    }
+    return Container(
+      margin: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFD97757).withOpacity(0.12),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFD97757).withOpacity(0.4)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.record_voice_over, color: Color(0xFFD97757), size: 18),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text('Claude · ${provider.talkStatus}',
+                    style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFFD97757))),
+              ),
+              TextButton(onPressed: provider.toggleTalk, child: const Text('End')),
+            ],
+          ),
+          if (provider.talkLastQuestion.isNotEmpty)
+            Text('You: ${provider.talkLastQuestion}', style: TextStyle(color: muted, fontSize: 13)),
+          if (provider.talkLastReply.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(provider.talkLastReply, style: const TextStyle(fontSize: 14)),
+          ],
+          if (provider.talkLastQuestion.isEmpty)
+            Text('Ask anything; a pause of 1.5 s sends it.', style: TextStyle(color: muted, fontSize: 13)),
+        ],
+      ),
+    );
+  }
 }
 
 /// "4:05" or "1:02:09".

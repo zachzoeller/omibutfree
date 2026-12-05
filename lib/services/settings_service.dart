@@ -17,7 +17,7 @@ class SettingsService {
   );
 
   /// Keychain-backed values, cached in memory so getters stay synchronous.
-  static const _secretKeys = ['deepgram_api_key', 'ai_api_key', 'sync_token'];
+  static const _secretKeys = ['deepgram_api_key', 'ai_api_key', 'sync_token', 'claude_api_key'];
   static final Map<String, String> _secrets = {};
 
   static const String openaiBaseUrl = 'https://api.openai.com/v1';
@@ -108,6 +108,10 @@ class SettingsService {
   /// Optional: Ollama needs no key; OpenAI and some proxies do.
   static String get aiApiKey => _secret('ai_api_key');
   static set aiApiKey(String value) => _setSecret('ai_api_key', value);
+
+  /// Anthropic API key for pendant triple-tap conversations with Claude.
+  static String get claudeApiKey => _secret('claude_api_key');
+  static set claudeApiKey(String value) => _setSecret('claude_api_key', value);
 
   // Speech model downloads. Empty = the sherpa-onnx GitHub releases page.
   // Set to e.g. http://nas:8080/asr-models to serve the same files yourself.

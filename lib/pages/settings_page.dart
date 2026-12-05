@@ -30,6 +30,8 @@ class _SettingsPageState extends State<SettingsPage> {
   final _aiUrlController = TextEditingController();
   final _aiModelController = TextEditingController();
   final _aiKeyController = TextEditingController();
+  final _claudeKeyController = TextEditingController();
+  bool _obscureClaudeKey = true;
   final _modelMirrorController = TextEditingController();
   bool _obscureDeepgram = true;
   bool _obscureAiKey = true;
@@ -49,6 +51,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _aiUrlController.text = SettingsService.aiBaseUrl;
     _aiModelController.text = SettingsService.aiModel;
     _aiKeyController.text = SettingsService.aiApiKey;
+    _claudeKeyController.text = SettingsService.claudeApiKey;
     _modelMirrorController.text = SettingsService.modelMirrorUrl;
     _nasUrlController.text = SettingsService.nasUrl;
     _syncTokenController.text = SettingsService.syncToken;
@@ -468,6 +471,47 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           const SizedBox(height: 32),
 
+          // Pendant triple tap → spoken conversation with Claude
+          _buildSectionHeader('Talk to Claude'),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Triple-tap the pendant to talk with Claude; replies are read aloud. '
+                    'Only what you say after the taps goes to Anthropic. Tap once, triple-tap, '
+                    'or stay quiet for 30 seconds to end.',
+                    style: TextStyle(color: theme.colorScheme.onSurface.withOpacity(0.6), fontSize: 13),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _claudeKeyController,
+                    obscureText: _obscureClaudeKey,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    decoration: InputDecoration(
+                      labelText: 'Anthropic API key',
+                      hintText: 'From platform.claude.com, kept in the Keychain',
+                      suffixIcon: IconButton(
+                        icon: Icon(_obscureClaudeKey ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                        onPressed: () => setState(() => _obscureClaudeKey = !_obscureClaudeKey),
+                      ),
+                    ),
+                    onChanged: (value) => setState(() => SettingsService.claudeApiKey = value.trim()),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    SettingsService.claudeApiKey.isEmpty ? 'Off: no key' : 'On: triple tap to talk',
+                    style: TextStyle(color: theme.colorScheme.onSurface.withOpacity(0.6), fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 32),
+
           // NAS sync (omi-sync)
           _buildSectionHeader('NAS Sync'),
           Card(
@@ -814,6 +858,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _aiUrlController.dispose();
     _aiModelController.dispose();
     _aiKeyController.dispose();
+    _claudeKeyController.dispose();
     _modelMirrorController.dispose();
     _nasUrlController.dispose();
     _syncTokenController.dispose();
