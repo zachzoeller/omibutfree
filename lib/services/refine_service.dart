@@ -7,6 +7,7 @@
 /// offset 0; offline recordings arriving in pieces are one job per piece.
 /// Replacing only the job's time range makes re-running a job harmless and
 /// lets pieces be improved as they arrive.
+import 'debug_log.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
@@ -37,16 +38,27 @@ class RefineJob {
 
 /// Writes Opus frames as u16 LE length + bytes.
 void writeFrames(IOSink sink, Uint8List frame) {
+  if (frame.isEmpty || frame.length > maxOpusFrame) return;
   sink.add([frame.length & 0xff, (frame.length >> 8) & 0xff]);
   sink.add(frame);
 }
 
+/// Largest valid Opus frame (RFC 6716).
+const maxOpusFrame = 1275;
+
+/// Reads frames back. A real Opus frame is never empty, so zero lengths are
+/// damage (iOS can leave a zero-filled hole when the app is killed mid-write)
+/// and are skipped: decoded, each would become 20 ms of made-up audio, and a
+/// hole of a few MB turned into hours of it and a memory kill. A length no
+/// Opus frame can have means the framing is lost: stop there.
 List<Uint8List> readFrames(Uint8List bytes) {
   final out = <Uint8List>[];
   var o = 0;
   while (o + 2 <= bytes.length) {
     final n = bytes[o] | (bytes[o + 1] << 8);
     o += 2;
+    if (n == 0) continue;
+    if (n > maxOpusFrame) break;
     if (o + n > bytes.length) break; // torn write at the end
     out.add(Uint8List.sublistView(bytes, o, o + n));
     o += n;
@@ -243,32 +255,81 @@ class RefineService extends ChangeNotifier {
     }
   }
 
-  Future<void> _run(RefineJob job, OpusDecoderService decoder) async {
-    final frames = readFrames(await job.file.readAsBytes());
-    final pcm = BytesBuilder(copy: false);
-    for (var i = 0; i < frames.length; i++) {
-      final p = decoder.decode(frames[i]);
-      if (p != null) pcm.add(p);
-      // Decoding runs on the main isolate: let the UI breathe (an hour is
-      // ~180k frames; a long freeze gets the app killed by iOS).
-      if (i % 500 == 499) await Future<void>.delayed(Duration.zero);
+  /// Audio is decoded and transcribed this many frames (10 minutes) at a
+  /// time, so a long conversation never needs more than a few tens of MB.
+  static const chunkFrames = 30000;
+
+  /// A job started this many times without finishing (the app died or was
+  /// ended by iOS each time) is set aside (refine/failed)
+  /// instead of crashing the app on every start.
+  static const maxAttempts = 3;
+
+  /// Counts starts of a job in `<job>.attempts`, written before the work so
+  /// it survives a kill. Returns false when the job has been set aside.
+  Future<bool> _guard(RefineJob job) async {
+    final marker = File('${job.file.path}.attempts');
+    final tries = marker.existsSync() ? int.tryParse(marker.readAsStringSync().trim()) ?? 0 : 0;
+    if (tries >= maxAttempts) {
+      final failed = Directory('${job.file.parent.path}/failed')..createSync(recursive: true);
+      await job.file.rename('${failed.path}/${job.file.uri.pathSegments.last}');
+      if (marker.existsSync()) marker.deleteSync();
+      dlog('refine: set aside ${job.conversationId.substring(0, 8)} after $tries failed tries');
+      _trace('set aside ${job.conversationId.substring(0, 8)}@${job.offsetSeconds}s after $tries tries');
+      return false;
     }
-    final audio = pcm.takeBytes();
-    final seconds = audio.length / 2 / 16000;
-    final conv = await _load!(job.conversationId);
-    if (conv == null || seconds < 0.5) {
+    marker.writeAsStringSync('${tries + 1}', flush: true);
+    return true;
+  }
+
+  Future<void> _finish(RefineJob job) async {
+    if (job.file.existsSync()) await job.file.delete();
+    final marker = File('${job.file.path}.attempts');
+    if (marker.existsSync()) marker.deleteSync();
+  }
+
+  Future<void> _run(RefineJob job, OpusDecoderService decoder) async {
+    dlog('refine: job ${job.conversationId.substring(0, 8)}@${job.offsetSeconds}s ${job.file.lengthSync()} bytes');
+    if (!await _guard(job)) return;
+    final frames = readFrames(await job.file.readAsBytes());
+    dlog('refine: ${frames.length} frames');
+    var conv = await _load!(job.conversationId);
+    if (conv == null || frames.length < 25) {
       // Conversation deleted, or no audio: nothing to improve.
-      await job.file.delete();
+      dlog('refine: ${conv == null ? 'conversation missing' : 'no audio'}');
+      await _finish(job);
       return;
     }
-    _trace('job ${job.conversationId.substring(0, 8)}@${job.offsetSeconds}s: ${seconds.toStringAsFixed(0)} s audio');
     final sw = Stopwatch()..start();
-    final refined = await ParakeetService.transcribeInBackground(audio);
-    _trace('  done in ${sw.elapsed.inSeconds} s: ${refined.length} segments');
-    conv.segments = replaceRange(conv.segments, refined, job.offsetSeconds, seconds);
-    await _save!(conv);
-    await job.file.delete();
+    var total = 0;
+    var offset = job.offsetSeconds;
+    for (var start = 0; start < frames.length; start += chunkFrames) {
+      final end = start + chunkFrames < frames.length ? start + chunkFrames : frames.length;
+      final pcm = BytesBuilder(copy: false);
+      for (var i = start; i < end; i++) {
+        final p = decoder.decode(frames[i]);
+        if (p != null) pcm.add(p);
+        // Decoding runs on the main isolate: let the UI breathe.
+        if (i % 500 == 499) await Future<void>.delayed(Duration.zero);
+      }
+      final audio = pcm.takeBytes();
+      final seconds = audio.length / 2 / 16000;
+      dlog('refine: piece @${offset.toStringAsFixed(0)}s ${seconds.toStringAsFixed(0)} s, parakeet start');
+      if (seconds >= 0.5) {
+        final refined = await ParakeetService.transcribeInBackground(audio);
+        dlog('refine: parakeet done, ${refined.length} segments');
+        // Reload: the conversation may have changed while Parakeet ran.
+        conv = await _load!(job.conversationId);
+        if (conv == null) break;
+        conv.segments = replaceRange(conv.segments, refined, offset, seconds);
+        await _save!(conv);
+        total += refined.length;
+      }
+      offset += seconds;
+    }
+    _trace('job ${job.conversationId.substring(0, 8)}@${job.offsetSeconds}s: ${(offset - job.offsetSeconds).toStringAsFixed(0)} s audio, '
+        '$total segments in ${sw.elapsed.inSeconds} s');
+    await _finish(job);
     _refined++;
-    debugPrint('Refined ${job.conversationId} @${job.offsetSeconds}s: ${refined.length} segments');
+    debugPrint('Refined ${job.conversationId} @${job.offsetSeconds}s: $total segments');
   }
 }

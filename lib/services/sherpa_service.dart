@@ -1,5 +1,6 @@
 /// Sherpa-ONNX transcription service with real-time streaming ASR
 /// Using streaming-zipformer-en-20M model for English
+import 'debug_log.dart';
 import 'dart:async';
 import 'dart:isolate';
 import 'dart:io';
@@ -220,8 +221,10 @@ class SherpaService {
         }
       });
       _inbox = inbox;
+      dlog('live: spawning Kroko worker');
       _isolate = await Isolate.spawn(_liveWorkerMain, [inbox.sendPort, modelDir, testLibraryDir]);
       _worker = await ready.future.timeout(const Duration(seconds: 60));
+      dlog('live: Kroko ready');
       _isInitialized = true;
       debugPrint('Sherpa-ONNX initialized successfully');
     } catch (e) {

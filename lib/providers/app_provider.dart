@@ -1,4 +1,5 @@
 /// App state provider for device, conversations, and recording
+import '../services/debug_log.dart';
 import 'dart:async';
 import 'dart:isolate';
 import 'dart:typed_data';
@@ -144,6 +145,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
         final previousState = _deviceState;
         _deviceState = state;
 
+        dlog('ble: state $state');
         // Auto-start listening when device connects (only if not using phone mic)
         if (state == DeviceConnectionState.connected &&
             !_isListening &&
@@ -356,6 +358,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
   /// Start continuous listening using Omi device
   Future<void> startListening() async {
+    dlog('live: startListening');
     if (_deviceState != DeviceConnectionState.connected) {
       throw Exception('No Omi device connected');
     }

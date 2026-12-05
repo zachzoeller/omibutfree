@@ -3,6 +3,7 @@
 /// fetches unread audio (ring storage, firmware 3.0.20+) and turns it into
 /// conversations. Batches already fetched but not yet transcribed are picked
 /// up again at app start.
+import 'debug_log.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
@@ -66,8 +67,10 @@ class OfflineSyncService extends ChangeNotifier {
     _running = true;
     _lastError = '';
     try {
+      dlog('offline: connected, setting clock');
       _clockSet = await ble.syncTime();
       _firmware = await ble.readFirmwareVersion();
+      dlog('offline: clock=$_clockSet firmware=$_firmware');
       _protocol = storageProtocolFor(_firmware);
       // Kept so it can be checked later (Settings screen, debugging)
       SettingsService.prefs.setString('pendant_firmware', _firmware ?? '');
@@ -76,13 +79,17 @@ class OfflineSyncService extends ChangeNotifier {
 
       if (_protocol == StorageProtocol.ring) {
         final status = await ble.readRingStatus();
+        dlog('offline: ring unread=${status?.unreadPackets}');
         if (status != null && status.unreadPackets > 0) {
           await _fetchRing(ble, status);
         }
       }
+      dlog('offline: processing');
       await _process(deviceKey);
+      dlog('offline: done');
     } catch (e) {
       _lastError = '$e';
+      dlog('offline: failed $e');
       debugPrint('Offline sync failed: $e');
     } finally {
       SettingsService.prefs.setString('offline_last_error', _lastError);
@@ -123,6 +130,7 @@ class OfflineSyncService extends ChangeNotifier {
         link: link,
         outDir: await audioDir(),
         log: (line) {
+          dlog('ring: $line');
           trace.add(line);
           if (trace.length <= 200) saveTrace();
         },
@@ -142,6 +150,7 @@ class OfflineSyncService extends ChangeNotifier {
   Future<void> _process(String deviceKey) async {
     final dir = await audioDir();
     if (pendingRingFiles(dir).isEmpty || _save == null) return;
+    dlog('offline: ${pendingRingFiles(dir).length} batch(es) to transcribe');
 
     final decoder = OpusDecoderService();
     await decoder.initialize();

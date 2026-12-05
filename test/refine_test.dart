@@ -45,6 +45,20 @@ void main() {
     dir.deleteSync(recursive: true);
   });
 
+  test('a zero-filled hole (app killed mid-write) is skipped, not decoded as hours of audio', () {
+    // The real damaged job: 3 KB of frames, then ~1.9 MB mostly zeros.
+    final good = BytesBuilder();
+    for (var i = 0; i < 30; i++) {
+      good.add([94, 0, ...List.filled(94, 7)]);
+    }
+    final bytes = Uint8List.fromList([...good.takeBytes(), ...List.filled(1800000, 0), 94, 0, ...List.filled(94, 7)]);
+    final frames = readFrames(bytes);
+    expect(frames.length, 31);
+    expect(frames.every((f) => f.length == 94), isTrue);
+    // A length no Opus frame can have: framing is lost, stop.
+    expect(readFrames(Uint8List.fromList([2, 0, 1, 1, 0xff, 0xff, 1, 2, 3])).length, 1);
+  });
+
   group('replacing a piece of a conversation', () {
     final existing = [seg('A', 0, 2), seg('b', 10, 12), seg('c', 20, 22), seg('D', 40, 41)];
 

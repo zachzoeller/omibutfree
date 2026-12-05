@@ -1,3 +1,6 @@
+import 'dart:ui';
+import 'package:path_provider/path_provider.dart';
+import 'services/debug_log.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'services/settings_service.dart';
@@ -11,6 +14,17 @@ void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   try {
+    // Crash-proof diagnostic log (Documents/debug.log)
+    await DebugLog.init((await getApplicationDocumentsDirectory()).path);
+    FlutterError.onError = (d) {
+      dlog('FlutterError: ${d.exceptionAsString()}');
+      FlutterError.presentError(d);
+    };
+    PlatformDispatcher.instance.onError = (e, st) {
+      dlog('Uncaught: $e\n$st');
+      return false;
+    };
+
     // Initialize settings
     await SettingsService.init();
 

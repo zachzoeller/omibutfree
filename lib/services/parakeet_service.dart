@@ -6,6 +6,7 @@
 /// Pendant audio is quiet (speech around -30 dBFS), so it is boosted first,
 /// then Silero VAD (MIT) cuts it into speech stretches with a low threshold;
 /// without both, whole sentences were dropped in tests on real recordings.
+import 'debug_log.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
@@ -210,8 +211,10 @@ class ParakeetService {
       final dir = testModelDir ?? await modelDir();
       final vad = testVadPath ?? await vadPath();
       final ready = ReceivePort();
+      dlog('parakeet: spawning worker');
       _isolate = await Isolate.spawn(_workerMain, [ready.sendPort, dir, vad, testLibraryDir]);
       final port = await ready.first as SendPort;
+      dlog('parakeet: worker ready');
       _worker = port;
       _starting = null;
       return port;
