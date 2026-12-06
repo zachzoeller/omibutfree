@@ -215,7 +215,9 @@ class RefineService extends ChangeNotifier {
   /// Works through the queue. Safe to call often.
   Future<void> process() async {
     if (_running || paused || _load == null || _save == null) return;
-    if (!SettingsService.refineEnabled) {
+    // Home mode: the NAS transcribes; Parakeet (~2 GB) must not load on the
+    // phone (in the background it got the app killed over and over).
+    if (!SettingsService.refineEnabled || SettingsService.useHome) {
       await refreshPending();
       return;
     }

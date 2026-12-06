@@ -167,7 +167,11 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
           unawaited(offlineSync.onConnected(_bleService, deviceKey: SettingsService.savedDeviceId));
         }
 
+        if (state == DeviceConnectionState.connected) {
+          _startBatteryLog();
+        }
         if (state == DeviceConnectionState.disconnected) {
+          _batteryTimer?.cancel();
           // Only stop listening if we were using Omi, not phone mic
           if (_isListening && !_isUsingPhoneMic) {
             stopListening();
@@ -326,6 +330,29 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     _batteryLevel = null;
     _notified50 = false;
     _notified20 = false;
+    notifyListeners();
+  }
+
+  // Pendant battery history: debug.log lines "battery: N%" and the last 300
+  // readings in prefs battery_log, to measure drain per hour.
+  Timer? _batteryTimer;
+
+  void _startBatteryLog() {
+    _batteryTimer?.cancel();
+    unawaited(_logBattery());
+    _batteryTimer = Timer.periodic(const Duration(minutes: 10), (_) => _logBattery());
+  }
+
+  Future<void> _logBattery() async {
+    final level = await _bleService.getBatteryLevel();
+    if (level == null) return;
+    _batteryLevel = level;
+    _checkBatteryNotification();
+    final mode = _relay != null ? 'relay' : (_isListening ? 'phone' : 'idle');
+    dlog('battery: $level% ($mode)');
+    final prev = SettingsService.prefs.getStringList('battery_log') ?? const [];
+    final line = '${DateTime.now().toIso8601String().substring(0, 16)} $level% $mode';
+    await SettingsService.prefs.setStringList('battery_log', [...prev.skip(prev.length >= 300 ? prev.length - 299 : 0), line]);
     notifyListeners();
   }
 
