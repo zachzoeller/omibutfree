@@ -174,126 +174,109 @@ class _DeviceTabState extends State<DeviceTab> {
           backgroundColor: _bg,
           body: Stack(
             children: [
-              const _Glow(),
-              SafeArea(
-                bottom: false,
-                child: Column(
-                  children: [
-                    _topBar(provider, name),
-                    Expanded(
-                      child: Stack(
-                        children: [
-                          ListView(
-                            padding: const EdgeInsets.fromLTRB(0, 0, 0, 88),
-                            children: [
-                              Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 14),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                                  children: [
-                                    const SizedBox(height: 14),
-                                    GestureDetector(
-                                      onTap: _editName,
-                                      behavior: HitTestBehavior.opaque,
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          if (name.isNotEmpty)
-                                            Text(
-                                              'Hi ${name.split(' ').first},',
-                                              style: const TextStyle(
-                                                fontSize: 22,
-                                                fontWeight: FontWeight.w500,
-                                                height: 1.1,
-                                              ),
-                                            ),
-                                          Text(
-                                            '${greetingFor(now)}!',
-                                            style: const TextStyle(
-                                              fontSize: 30,
-                                              fontWeight: FontWeight.w700,
-                                              letterSpacing: -0.6,
-                                              height: 1.2,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
+              ListView(
+                padding: const EdgeInsets.fromLTRB(0, 0, 0, 88),
+                children: [
+                  Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      // The glow scrolls away with the header, so the top row stays see-through.
+                      const Positioned(top: 0, left: 0, right: 0, child: _Glow()),
+                      Padding(
+                        padding: EdgeInsets.fromLTRB(14, MediaQuery.paddingOf(context).top + 52, 14, 0),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const SizedBox(height: 14),
+                            GestureDetector(
+                              onTap: _editName,
+                              behavior: HitTestBehavior.opaque,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  if (name.isNotEmpty)
+                                    Text(
+                                      'Hi ${name.split(' ').first},',
+                                      style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w500, height: 1.1),
                                     ),
-                                    const SizedBox(height: 18),
-                                    ..._notices(provider),
-                                    if (_active(provider))
-                                      _liveCard(provider)
-                                    else ...[
-                                      _buildOmiCard(provider),
-                                      const SizedBox(height: 12),
-                                      _buildActionCard(
-                                        title: 'Use iPhone Microphone',
-                                        subtitle: 'Record directly from your phone',
-                                        icon: Icons.phone_iphone,
-                                        color: const Color(0xFF00b894),
-                                        onTap: SettingsService.canRecord
-                                            ? () => _startPhoneMicRecording(provider)
-                                            : null,
-                                      ),
-                                    ],
-                                    const SizedBox(height: 26),
-                                    Row(
-                                      children: [
-                                        const Expanded(
-                                          child: Text(
-                                            'Recent conversations',
-                                            style: TextStyle(
-                                              fontSize: 21,
-                                              fontWeight: FontWeight.w600,
-                                              letterSpacing: -0.3,
-                                            ),
-                                          ),
-                                        ),
-                                        Material(
-                                          color: _card,
-                                          shape: const StadiumBorder(),
-                                          child: InkWell(
-                                            customBorder: const StadiumBorder(),
-                                            onTap: widget.onSeeAll,
-                                            child: const Padding(
-                                              padding: EdgeInsets.symmetric(horizontal: 13, vertical: 6),
-                                              child: Text('See all', style: TextStyle(fontSize: 15)),
-                                            ),
-                                          ),
-                                        ),
-                                      ],
+                                  Text(
+                                    '${greetingFor(now)}!',
+                                    style: const TextStyle(
+                                      fontSize: 30,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: -0.6,
+                                      height: 1.2,
                                     ),
-                                    const SizedBox(height: 14),
-                                  ],
-                                ),
-                              ),
-                              if (recent.isEmpty)
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 24),
-                                  child: Text(
-                                    'Conversations show up here once they\'re saved.',
-                                    style: TextStyle(fontSize: 16, color: Colors.white.withOpacity(0.5)),
                                   ),
-                                ),
-                              ...recent.map(
-                                (c) => SummaryConversationCard(
-                                  conversation: c,
-                                  isSelectionMode: false,
-                                  isSelected: false,
-                                  onTap: () => _openConversation(c),
-                                  onLongPress: () {},
-                                  onDelete: () => provider.deleteConversation(c.id),
-                                ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 18),
+                            ..._notices(provider),
+                            if (_active(provider))
+                              _liveCard(provider)
+                            else ...[
+                              _buildOmiCard(provider),
+                              const SizedBox(height: 12),
+                              _buildActionCard(
+                                title: 'Use iPhone Microphone',
+                                subtitle: 'Record directly from your phone',
+                                icon: Icons.phone_iphone,
+                                color: const Color(0xFF00b894),
+                                onTap: SettingsService.canRecord ? () => _startPhoneMicRecording(provider) : null,
                               ),
                             ],
-                          ),
-                          Positioned(left: 0, right: 0, bottom: 0, child: _askBar()),
-                        ],
+                            const SizedBox(height: 26),
+                            Row(
+                              children: [
+                                const Expanded(
+                                  child: Text(
+                                    'Recent conversations',
+                                    style: TextStyle(fontSize: 21, fontWeight: FontWeight.w600, letterSpacing: -0.3),
+                                  ),
+                                ),
+                                Material(
+                                  color: _card,
+                                  shape: const StadiumBorder(),
+                                  child: InkWell(
+                                    customBorder: const StadiumBorder(),
+                                    onTap: widget.onSeeAll,
+                                    child: const Padding(
+                                      padding: EdgeInsets.symmetric(horizontal: 13, vertical: 6),
+                                      child: Text('See all', style: TextStyle(fontSize: 15)),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 14),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (recent.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 24),
+                      child: Text(
+                        'Conversations show up here once they\'re saved.',
+                        style: TextStyle(fontSize: 16, color: Colors.white.withOpacity(0.5)),
                       ),
                     ),
-                  ],
-                ),
+                  ...recent.map(
+                    (c) => SummaryConversationCard(
+                      conversation: c,
+                      isSelectionMode: false,
+                      isSelected: false,
+                      onTap: () => _openConversation(c),
+                      onLongPress: () {},
+                      onDelete: () => provider.deleteConversation(c.id),
+                    ),
+                  ),
+                ],
               ),
+              Positioned(top: 0, left: 0, right: 0, child: SafeArea(bottom: false, child: _topBar(provider, name))),
+              Positioned(left: 0, right: 0, bottom: 0, child: _askBar()),
             ],
           ),
         );
