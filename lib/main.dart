@@ -59,7 +59,7 @@ class OmiLocalApp extends StatelessWidget {
         title: 'Omi Local',
         debugShowCheckedModeBanner: false,
         themeMode: ThemeMode.dark,
-        darkTheme: ThemeData.dark().copyWith(
+        darkTheme: ThemeData(brightness: Brightness.dark, fontFamily: 'Figtree').copyWith(
           scaffoldBackgroundColor: const Color(
             0xFF0A0A0A,
           ), // Deep premium black
@@ -76,6 +76,7 @@ class OmiLocalApp extends StatelessWidget {
             elevation: 0,
             centerTitle: true,
             titleTextStyle: TextStyle(
+              fontFamily: 'Figtree',
               fontSize: 20,
               fontWeight: FontWeight.w600,
               letterSpacing: -0.5,
@@ -154,6 +155,7 @@ class OmiLocalApp extends StatelessWidget {
         theme: ThemeData(
           colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple),
           useMaterial3: true,
+          fontFamily: 'Figtree',
         ),
         home: const HomePage(),
         builder: (context, child) {

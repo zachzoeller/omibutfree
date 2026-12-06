@@ -199,7 +199,7 @@ class _ConversationsPageState extends State<ConversationsPage> {
                           child: Text(
                             summaryDayLabel(day.day, now),
                             style: TextStyle(
-                                fontSize: 20, fontWeight: FontWeight.w600, color: Colors.white.withOpacity(0.85)),
+                                fontSize: 22, fontWeight: FontWeight.w400, color: Colors.white.withOpacity(0.85)),
                           ),
                         ),
                       ),
@@ -257,7 +257,7 @@ class _ConversationsPageState extends State<ConversationsPage> {
               Expanded(
                 child: Text(
                   selecting ? '${_selectedIds.length} selected' : 'Summary',
-                  style: const TextStyle(fontSize: 34, fontWeight: FontWeight.bold, letterSpacing: -0.5),
+                  style: const TextStyle(fontSize: 36, fontWeight: FontWeight.w600, letterSpacing: -0.4),
                 ),
               ),
               if (selecting) ...[
@@ -385,7 +385,7 @@ class _Pill extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
             child: Text(
               label,
-              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500, color: selected ? Colors.black : Colors.white),
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w400, color: selected ? Colors.black : Colors.white),
             ),
           ),
         ),
@@ -458,7 +458,7 @@ class _DayCard extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 12),
-                Text(day.headline, style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w600, height: 1.25)),
+                Text(day.headline, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w400, height: 1.3)),
                 if (titles.isNotEmpty) ...[
                   const SizedBox(height: 6),
                   Text(
@@ -579,7 +579,7 @@ class _ConversationCard extends StatelessWidget {
                         title,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w500, height: 1.25),
+                        style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w400, height: 1.3),
                       ),
                       if (c.displaySummary.isNotEmpty && !dim) ...[
                         const SizedBox(height: 6),
