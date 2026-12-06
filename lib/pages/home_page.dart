@@ -184,14 +184,14 @@ class _DeviceTabState extends State<DeviceTab> {
                       child: Stack(
                         children: [
                           ListView(
-                            padding: const EdgeInsets.fromLTRB(0, 0, 0, 110),
+                            padding: const EdgeInsets.fromLTRB(0, 0, 0, 88),
                             children: [
                               Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 16),
+                                padding: const EdgeInsets.symmetric(horizontal: 14),
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.stretch,
                                   children: [
-                                    const SizedBox(height: 36),
+                                    const SizedBox(height: 14),
                                     GestureDetector(
                                       onTap: _editName,
                                       behavior: HitTestBehavior.opaque,
@@ -202,7 +202,7 @@ class _DeviceTabState extends State<DeviceTab> {
                                             Text(
                                               'Hi ${name.split(' ').first},',
                                               style: const TextStyle(
-                                                fontSize: 30,
+                                                fontSize: 22,
                                                 fontWeight: FontWeight.w500,
                                                 height: 1.1,
                                               ),
@@ -210,7 +210,7 @@ class _DeviceTabState extends State<DeviceTab> {
                                           Text(
                                             '${greetingFor(now)}!',
                                             style: const TextStyle(
-                                              fontSize: 40,
+                                              fontSize: 30,
                                               fontWeight: FontWeight.w700,
                                               letterSpacing: -0.6,
                                               height: 1.2,
@@ -219,7 +219,7 @@ class _DeviceTabState extends State<DeviceTab> {
                                         ],
                                       ),
                                     ),
-                                    const SizedBox(height: 28),
+                                    const SizedBox(height: 18),
                                     ..._notices(provider),
                                     if (_active(provider))
                                       _liveCard(provider)
@@ -236,14 +236,14 @@ class _DeviceTabState extends State<DeviceTab> {
                                             : null,
                                       ),
                                     ],
-                                    const SizedBox(height: 36),
+                                    const SizedBox(height: 26),
                                     Row(
                                       children: [
                                         const Expanded(
                                           child: Text(
                                             'Recent conversations',
                                             style: TextStyle(
-                                              fontSize: 26,
+                                              fontSize: 21,
                                               fontWeight: FontWeight.w600,
                                               letterSpacing: -0.3,
                                             ),
@@ -256,8 +256,8 @@ class _DeviceTabState extends State<DeviceTab> {
                                             customBorder: const StadiumBorder(),
                                             onTap: widget.onSeeAll,
                                             child: const Padding(
-                                              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                                              child: Text('See all', style: TextStyle(fontSize: 17)),
+                                              padding: EdgeInsets.symmetric(horizontal: 13, vertical: 6),
+                                              child: Text('See all', style: TextStyle(fontSize: 15)),
                                             ),
                                           ),
                                         ),
@@ -269,7 +269,7 @@ class _DeviceTabState extends State<DeviceTab> {
                               ),
                               if (recent.isEmpty)
                                 Padding(
-                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 24),
                                   child: Text(
                                     'Conversations show up here once they\'re saved.',
                                     style: TextStyle(fontSize: 16, color: Colors.white.withOpacity(0.5)),
@@ -306,26 +306,26 @@ class _DeviceTabState extends State<DeviceTab> {
   Widget _topBar(AppProvider provider, String name) {
     final initials = initialsOf(name);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      padding: const EdgeInsets.fromLTRB(14, 4, 14, 0),
       child: Row(
         children: [
           _GlassButton(
             tooltip: 'Offline audio',
             onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SdCardSyncPage())),
-            child: const Icon(Icons.history, size: 26),
+            child: const Icon(Icons.history, size: 21),
           ),
           const Spacer(),
           Container(
-            padding: const EdgeInsets.only(left: 18, right: 4, top: 4, bottom: 4),
+            padding: const EdgeInsets.only(left: 13, right: 3, top: 3, bottom: 3),
             decoration: BoxDecoration(color: Colors.white.withOpacity(0.14), borderRadius: BorderRadius.circular(40)),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
                   provider.batteryLevel != null ? '${provider.batteryLevel}%' : '—',
-                  style: TextStyle(fontSize: 17, color: Colors.white.withOpacity(0.8)),
+                  style: TextStyle(fontSize: 14, color: Colors.white.withOpacity(0.8)),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 _RecordButton(listening: provider.isListening, onTap: () => _toggleRecording(provider)),
               ],
             ),
@@ -335,8 +335,8 @@ class _DeviceTabState extends State<DeviceTab> {
             tooltip: 'Settings',
             onTap: widget.onNavigateToSettings,
             child: initials.isEmpty
-                ? const Icon(Icons.person_outline, size: 26)
-                : Text(initials, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700)),
+                ? const Icon(Icons.person_outline, size: 21)
+                : Text(initials, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
           ),
         ],
       ),
@@ -407,16 +407,16 @@ class _DeviceTabState extends State<DeviceTab> {
 
     return Material(
       color: _card,
-      borderRadius: BorderRadius.circular(26),
+      borderRadius: BorderRadius.circular(20),
       child: InkWell(
-        borderRadius: BorderRadius.circular(26),
+        borderRadius: BorderRadius.circular(20),
         onTap: provider.isListening
             ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => const _LiveTranscriptPage()))
             : null,
         child: Container(
-          padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
+          padding: const EdgeInsets.fromLTRB(16, 13, 16, 13),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(26),
+            borderRadius: BorderRadius.circular(20),
             border: Border.all(color: Colors.white.withOpacity(0.06)),
           ),
           child: Column(
@@ -431,23 +431,23 @@ class _DeviceTabState extends State<DeviceTab> {
                           : provider.isUsingPhoneMic
                           ? 'iPhone microphone'
                           : 'Pendant connected',
-                      style: TextStyle(fontSize: 17, color: muted),
+                      style: TextStyle(fontSize: 14, color: muted),
                     ),
                   ),
                   if (provider.isListening && since != null)
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(color: _live, borderRadius: BorderRadius.circular(20)),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.radio_button_checked, size: 16, color: Colors.white),
-                          const SizedBox(width: 6),
+                          const Icon(Icons.radio_button_checked, size: 13, color: Colors.white),
+                          const SizedBox(width: 4),
                           _Ticking(
                             builder: (now) => Text(
                               formatTimer(now.difference(since)),
                               style: const TextStyle(
-                                fontSize: 16,
+                                fontSize: 13,
                                 fontWeight: FontWeight.w600,
                                 color: Colors.white,
                                 fontFeatures: [FontFeature.tabularFigures()],
@@ -459,7 +459,7 @@ class _DeviceTabState extends State<DeviceTab> {
                     ),
                 ],
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 10),
               if (provider.isListening)
                 Text(
                   preview.isNotEmpty
@@ -469,11 +469,11 @@ class _DeviceTabState extends State<DeviceTab> {
                       : 'Listening…',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 19, height: 1.3, color: Colors.white.withOpacity(0.3)),
+                  style: TextStyle(fontSize: 16, height: 1.3, color: Colors.white.withOpacity(0.3)),
                 )
               else
-                Text('Not recording', style: TextStyle(fontSize: 19, color: Colors.white.withOpacity(0.3))),
-              const SizedBox(height: 14),
+                Text('Not recording', style: TextStyle(fontSize: 16, color: Colors.white.withOpacity(0.3))),
+              const SizedBox(height: 10),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
@@ -501,7 +501,7 @@ class _DeviceTabState extends State<DeviceTab> {
   // ---- "Ask me anything" ----
 
   Widget _askBar() => Container(
-    padding: const EdgeInsets.fromLTRB(20, 24, 20, 12),
+    padding: const EdgeInsets.fromLTRB(16, 20, 16, 10),
     decoration: BoxDecoration(
       gradient: LinearGradient(
         begin: Alignment.topCenter,
@@ -517,9 +517,9 @@ class _DeviceTabState extends State<DeviceTab> {
         customBorder: const StadiumBorder(),
         onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ChatPage())),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 17),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
           child: Row(
-            children: [Text('Ask me anything', style: TextStyle(fontSize: 19, color: Colors.white.withOpacity(0.5)))],
+            children: [Text('Ask me anything', style: TextStyle(fontSize: 16, color: Colors.white.withOpacity(0.5)))],
           ),
         ),
       ),
@@ -564,7 +564,7 @@ class _DeviceTabState extends State<DeviceTab> {
         onTap: isConnecting ? null : _startScan,
         borderRadius: BorderRadius.circular(20),
         child: Container(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
             color: _card,
             borderRadius: BorderRadius.circular(22),
@@ -695,7 +695,7 @@ class _DeviceTabState extends State<DeviceTab> {
         onTap: onTap,
         borderRadius: BorderRadius.circular(20),
         child: Container(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
             color: _card,
             borderRadius: BorderRadius.circular(22),
@@ -829,7 +829,7 @@ class _Glow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SizedBox(
-    height: 460,
+    height: 340,
     width: double.infinity,
     child: DecoratedBox(
       decoration: const BoxDecoration(
@@ -868,7 +868,7 @@ class _GlassButton extends StatelessWidget {
       child: InkWell(
         customBorder: const CircleBorder(),
         onTap: onTap,
-        child: SizedBox(width: 56, height: 56, child: Center(child: child)),
+        child: SizedBox(width: 44, height: 44, child: Center(child: child)),
       ),
     ),
   );
@@ -885,8 +885,8 @@ class _RecordButton extends StatelessWidget {
     child: GestureDetector(
       onTap: onTap,
       child: Container(
-        width: 48,
-        height: 48,
+        width: 38,
+        height: 38,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           color: listening ? const Color(0xFF0F3B2C) : const Color(0xFF2C2C2E),
@@ -895,7 +895,7 @@ class _RecordButton extends StatelessWidget {
         child: Icon(
           listening ? Icons.radio_button_checked : Icons.mic_none,
           color: listening ? _live : Colors.white70,
-          size: 24,
+          size: 19,
         ),
       ),
     ),
@@ -915,8 +915,8 @@ class _SmallPill extends StatelessWidget {
       customBorder: const StadiumBorder(),
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        child: Text(label, style: TextStyle(fontSize: 15, color: Colors.white.withOpacity(onTap == null ? 0.3 : 0.85))),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        child: Text(label, style: TextStyle(fontSize: 13, color: Colors.white.withOpacity(onTap == null ? 0.3 : 0.85))),
       ),
     ),
   );
@@ -946,7 +946,7 @@ class _LiveTranscriptPage extends StatelessWidget {
                   child: Text('Waiting for speech…', style: TextStyle(color: Colors.grey, fontSize: 16)),
                 )
               : ListView.builder(
-                  padding: const EdgeInsets.all(20),
+                  padding: const EdgeInsets.all(14),
                   itemCount: segments.length,
                   itemBuilder: (context, i) {
                     final s = segments[i];

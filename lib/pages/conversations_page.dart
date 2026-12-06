@@ -195,11 +195,11 @@ class _ConversationsPageState extends State<ConversationsPage> {
                     for (final day in days) ...[
                       SliverToBoxAdapter(
                         child: Padding(
-                          padding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
+                          padding: const EdgeInsets.fromLTRB(20, 14, 20, 8),
                           child: Text(
                             summaryDayLabel(day.day, now),
                             style: TextStyle(
-                                fontSize: 22, fontWeight: FontWeight.w400, color: Colors.white.withOpacity(0.85)),
+                                fontSize: 18, fontWeight: FontWeight.w400, color: Colors.white.withOpacity(0.85)),
                           ),
                         ),
                       ),
@@ -248,7 +248,7 @@ class _ConversationsPageState extends State<ConversationsPage> {
   Widget _header(BuildContext context, AppProvider provider) {
     final selecting = _isSelectionMode;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 16, 16, 0),
+      padding: const EdgeInsets.fromLTRB(20, 8, 14, 0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -257,7 +257,7 @@ class _ConversationsPageState extends State<ConversationsPage> {
               Expanded(
                 child: Text(
                   selecting ? '${_selectedIds.length} selected' : 'Summary',
-                  style: const TextStyle(fontSize: 36, fontWeight: FontWeight.w600, letterSpacing: -0.4),
+                  style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w600, letterSpacing: -0.4),
                 ),
               ),
               if (selecting) ...[
@@ -289,7 +289,7 @@ class _ConversationsPageState extends State<ConversationsPage> {
             ],
           ),
           if (_isSearching) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: 8),
             Padding(
               padding: const EdgeInsets.only(right: 8),
               child: TextField(
@@ -305,7 +305,7 @@ class _ConversationsPageState extends State<ConversationsPage> {
               ),
             ),
           ],
-          const SizedBox(height: 16),
+          const SizedBox(height: 10),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
@@ -353,16 +353,16 @@ class _RoundButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.only(left: 8),
+        padding: const EdgeInsets.only(left: 6),
         child: IconButton.filled(
-          icon: Icon(icon, size: 22),
+          icon: Icon(icon, size: 19),
           tooltip: tooltip,
           onPressed: onPressed,
           style: IconButton.styleFrom(
             backgroundColor: _card,
             foregroundColor: Colors.white,
             disabledBackgroundColor: _card,
-            fixedSize: const Size(48, 48),
+            fixedSize: const Size(40, 40),
           ),
         ),
       );
@@ -382,10 +382,10 @@ class _Pill extends StatelessWidget {
           customBorder: const StadiumBorder(),
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
             child: Text(
               label,
-              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w400, color: selected ? Colors.black : Colors.white),
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w400, color: selected ? Colors.black : Colors.white),
             ),
           ),
         ),
@@ -427,16 +427,16 @@ class _DayCard extends StatelessWidget {
     final muted = Colors.white.withOpacity(0.55);
     final titles = day.real.map((c) => c.displayTitle).where((t) => t.isNotEmpty).take(3).toList();
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
       child: Material(
         color: _card,
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(20),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
           child: Container(
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(24),
+              borderRadius: BorderRadius.circular(20),
               border: Border.all(color: Colors.white.withOpacity(0.06)),
               gradient: LinearGradient(
                 begin: Alignment.topLeft,
@@ -444,32 +444,32 @@ class _DayCard extends StatelessWidget {
                 colors: [_accent.withOpacity(0.22), _card],
               ),
             ),
-            padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+            padding: const EdgeInsets.fromLTRB(16, 13, 16, 14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   children: [
-                    const Icon(Icons.calendar_today_outlined, size: 18, color: Color(0xFFA29BFE)),
+                    const Icon(Icons.calendar_today_outlined, size: 15, color: Color(0xFFA29BFE)),
                     const SizedBox(width: 10),
-                    Text(summaryCardDate(day.day, now), style: TextStyle(fontSize: 15, color: muted)),
+                    Text(summaryCardDate(day.day, now), style: TextStyle(fontSize: 13, color: muted)),
                     const Spacer(),
                     Icon(Icons.chevron_right, color: muted),
                   ],
                 ),
-                const SizedBox(height: 12),
-                Text(day.headline, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w400, height: 1.3)),
+                const SizedBox(height: 8),
+                Text(day.headline, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w400, height: 1.3)),
                 if (titles.isNotEmpty) ...[
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 4),
                   Text(
                     titles.join(' · '),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 15, color: Colors.white.withOpacity(0.75), height: 1.35),
+                    style: TextStyle(fontSize: 13, color: Colors.white.withOpacity(0.75), height: 1.35),
                   ),
                 ],
                 if (day.people.isNotEmpty || day.categories.isNotEmpty) ...[
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 10),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
@@ -495,7 +495,7 @@ class _Tag extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
         decoration: BoxDecoration(
           color: Colors.white.withOpacity(0.08),
           borderRadius: BorderRadius.circular(20),
@@ -504,10 +504,10 @@ class _Tag extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (icon != null) ...[
-              Icon(icon, size: 14, color: Colors.white70),
+              Icon(icon, size: 12, color: Colors.white70),
               const SizedBox(width: 4),
             ],
-            Text(label, style: const TextStyle(fontSize: 13, color: Colors.white70)),
+            Text(label, style: const TextStyle(fontSize: 12, color: Colors.white70)),
           ],
         ),
       );
@@ -540,17 +540,17 @@ class SummaryConversationCard extends StatelessWidget {
       opacity: dim ? 0.55 : 1,
       child: Material(
         color: isSelected ? _accent.withOpacity(0.25) : _card,
-        borderRadius: BorderRadius.circular(22),
+        borderRadius: BorderRadius.circular(18),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
           onLongPress: onLongPress,
           child: Container(
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(22),
+              borderRadius: BorderRadius.circular(18),
               border: Border.all(color: isSelected ? _accent : Colors.white.withOpacity(0.06)),
             ),
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 18),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 13),
             child: Row(
               children: [
                 if (isSelectionMode) ...[
@@ -564,30 +564,30 @@ class SummaryConversationCard extends StatelessWidget {
                     children: [
                       Row(
                         children: [
-                          Text(summaryClock(c.createdAt), style: TextStyle(fontSize: 15, color: muted)),
+                          Text(summaryClock(c.createdAt), style: TextStyle(fontSize: 13, color: muted)),
                           if (c.ai != null && c.ai!.category.isNotEmpty) ...[
                             Text('  ·  ', style: TextStyle(color: muted)),
-                            Text(dim ? 'background' : c.ai!.category, style: TextStyle(fontSize: 15, color: muted)),
+                            Text(dim ? 'background' : c.ai!.category, style: TextStyle(fontSize: 13, color: muted)),
                           ],
                           const Spacer(),
                           if (c.duration.inSeconds > 0)
-                            Text(summaryLength(c.duration), style: TextStyle(fontSize: 15, color: muted)),
+                            Text(summaryLength(c.duration), style: TextStyle(fontSize: 13, color: muted)),
                         ],
                       ),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 6),
                       Text(
                         title,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w400, height: 1.3),
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w400, height: 1.3),
                       ),
                       if (c.displaySummary.isNotEmpty && !dim) ...[
-                        const SizedBox(height: 6),
+                        const SizedBox(height: 3),
                         Text(
                           c.displaySummary,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 14, color: muted, height: 1.35),
+                          style: TextStyle(fontSize: 13, color: muted, height: 1.35),
                         ),
                       ],
                     ],
@@ -600,14 +600,14 @@ class SummaryConversationCard extends StatelessWidget {
       ),
     );
 
-    final padded = Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 12), child: card);
+    final padded = Padding(padding: const EdgeInsets.fromLTRB(14, 0, 14, 8), child: card);
     if (isSelectionMode) return padded;
     return Dismissible(
       key: Key(c.id),
       direction: DismissDirection.endToStart,
       background: Container(
-        margin: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-        decoration: BoxDecoration(color: Colors.red, borderRadius: BorderRadius.circular(22)),
+        margin: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+        decoration: BoxDecoration(color: Colors.red, borderRadius: BorderRadius.circular(18)),
         alignment: Alignment.centerRight,
         padding: const EdgeInsets.only(right: 24),
         child: const Icon(Icons.delete, color: Colors.white),
@@ -633,10 +633,10 @@ class _DayPage extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
         children: [
-          Text(day.headline, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600)),
+          Text(day.headline, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w600)),
           if (day.people.isNotEmpty) ...[
             const SizedBox(height: 6),
-            Text('With ${day.people.join(', ')}', style: TextStyle(color: muted, fontSize: 15)),
+            Text('With ${day.people.join(', ')}', style: TextStyle(color: muted, fontSize: 13)),
           ],
           const SizedBox(height: 20),
           for (final c in list)
@@ -652,10 +652,10 @@ class _DayPage extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text('${summaryClock(c.createdAt)} · ${summaryLength(c.duration)}',
-                          style: TextStyle(color: muted, fontSize: 14)),
+                          style: TextStyle(color: muted, fontSize: 13)),
                       const SizedBox(height: 4),
                       Text(c.displayTitle.isNotEmpty ? c.displayTitle : 'Untitled',
-                          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
                       if (c.displaySummary.isNotEmpty) ...[
                         const SizedBox(height: 4),
                         Text(c.displaySummary, style: TextStyle(color: Colors.white.withOpacity(0.8), height: 1.4)),
@@ -664,7 +664,7 @@ class _DayPage extends StatelessWidget {
                         const SizedBox(height: 6),
                         for (final t in c.ai!.tasks)
                           Text('• ${t.title}${t.due != null ? ' (due ${t.due})' : ''}',
-                              style: TextStyle(color: muted, fontSize: 14)),
+                              style: TextStyle(color: muted, fontSize: 13)),
                       ],
                     ],
                   ),
