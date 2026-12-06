@@ -219,7 +219,7 @@ class _ConversationsPageState extends State<ConversationsPage> {
                           itemCount: day.conversations.length,
                           itemBuilder: (context, i) {
                             final c = day.conversations[i];
-                            return _ConversationCard(
+                            return SummaryConversationCard(
                               conversation: c,
                               isSelectionMode: _isSelectionMode,
                               isSelected: _selectedIds.contains(c.id),
@@ -513,7 +513,7 @@ class _Tag extends StatelessWidget {
       );
 }
 
-class _ConversationCard extends StatelessWidget {
+class SummaryConversationCard extends StatelessWidget {
   final Conversation conversation;
   final bool isSelectionMode;
   final bool isSelected;
@@ -521,7 +521,7 @@ class _ConversationCard extends StatelessWidget {
   final VoidCallback onLongPress;
   final VoidCallback onDelete;
 
-  const _ConversationCard({
+  const SummaryConversationCard({
     required this.conversation,
     required this.isSelectionMode,
     required this.isSelected,

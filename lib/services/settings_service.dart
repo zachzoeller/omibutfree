@@ -195,6 +195,10 @@ class SettingsService {
   static bool get usePhoneMic => audioSource == 'phone_mic';
 
   
+  // First name for the Home greeting ("Hi Zach,"); empty means no name line.
+  static String get userName => prefs.getString('user_name') ?? '';
+  static set userName(String value) => prefs.setString('user_name', value.trim());
+
   // Saved device for auto-connect
   static String get savedDeviceId => prefs.getString('saved_device_id') ?? '';
   static set savedDeviceId(String value) => prefs.setString('saved_device_id', value);

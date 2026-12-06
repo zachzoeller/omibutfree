@@ -1,15 +1,23 @@
-/// Home page - device connection and live transcription
+/// Home tab: greeting, the live conversation, recent conversations, and chat.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../models/conversation.dart';
 import '../providers/app_provider.dart';
 import '../services/ble_service.dart';
 import '../services/settings_service.dart';
+import 'chat_page.dart';
+import 'conversation_detail_page.dart';
 import 'settings_page.dart';
 import 'conversations_page.dart';
 import 'memories_page.dart';
 import 'reminders_page.dart';
+import 'sdcard_sync_page.dart';
+
+const _bg = Color(0xFF0A0A0A);
+const _card = Color(0xFF1C1C1E);
+const _live = Color(0xFF3FA535);
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -23,11 +31,15 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    final listening = context.select<AppProvider, bool>((p) => p.isListening);
     return Scaffold(
       body: IndexedStack(
         index: _currentIndex,
         children: [
-          DeviceTab(onNavigateToSettings: () => setState(() => _currentIndex = 4)),
+          DeviceTab(
+            onNavigateToSettings: () => setState(() => _currentIndex = 4),
+            onSeeAll: () => setState(() => _currentIndex = 1),
+          ),
           const ConversationsPage(),
           const MemoriesPage(),
           const RemindersPage(),
@@ -40,7 +52,7 @@ class _HomePageState extends State<HomePage> {
         ),
         child: BottomNavigationBar(
           type: BottomNavigationBarType.fixed,
-          backgroundColor: const Color(0xFF0A0A0A),
+          backgroundColor: _bg,
           currentIndex: _currentIndex,
           onTap: (index) => setState(() => _currentIndex = index),
           selectedItemColor: const Color(0xFF6C5CE7),
@@ -49,28 +61,28 @@ class _HomePageState extends State<HomePage> {
           selectedLabelStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
           unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w500, fontSize: 12),
           elevation: 0,
-          items: const [
+          items: [
             BottomNavigationBarItem(
-              icon: Icon(Icons.mic_none_outlined),
-              activeIcon: Icon(Icons.mic),
-              label: 'Live',
+              icon: _LiveBadge(show: listening, child: const Icon(Icons.home_outlined)),
+              activeIcon: _LiveBadge(show: listening, child: const Icon(Icons.home)),
+              label: 'Home',
             ),
-            BottomNavigationBarItem(
+            const BottomNavigationBarItem(
               icon: Icon(Icons.auto_stories_outlined),
               activeIcon: Icon(Icons.auto_stories),
               label: 'Summary',
             ),
-            BottomNavigationBarItem(
+            const BottomNavigationBarItem(
               icon: Icon(Icons.psychology_outlined),
               activeIcon: Icon(Icons.psychology),
               label: 'Memories',
             ),
-            BottomNavigationBarItem(
+            const BottomNavigationBarItem(
               icon: Icon(Icons.alarm_outlined),
               activeIcon: Icon(Icons.alarm),
               label: 'Reminders',
             ),
-            BottomNavigationBarItem(
+            const BottomNavigationBarItem(
               icon: Icon(Icons.settings_outlined),
               activeIcon: Icon(Icons.settings),
               label: 'Settings',
@@ -82,10 +94,63 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
+/// A small green dot on the Home icon while recording.
+class _LiveBadge extends StatelessWidget {
+  final bool show;
+  final Widget child;
+  const _LiveBadge({required this.show, required this.child});
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    clipBehavior: Clip.none,
+    children: [
+      child,
+      if (show)
+        Positioned(
+          right: -3,
+          top: -2,
+          child: Container(
+            width: 9,
+            height: 9,
+            decoration: BoxDecoration(
+              color: _live,
+              shape: BoxShape.circle,
+              border: Border.all(color: _bg, width: 1.5),
+            ),
+          ),
+        ),
+    ],
+  );
+}
+
+/// "Good morning" / "Good afternoon" / "Good evening".
+String greetingFor(DateTime now) {
+  final h = now.hour;
+  if (h >= 5 && h < 12) return 'Good morning';
+  if (h >= 12 && h < 17) return 'Good afternoon';
+  return 'Good evening';
+}
+
+/// "ZZ" for "Zach Zoeller", "Z" for "Zach", "" for blank.
+String initialsOf(String name) {
+  final parts = name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+  if (parts.isEmpty) return '';
+  final first = parts.first[0];
+  return (parts.length == 1 ? first : first + parts.last[0]).toUpperCase();
+}
+
+/// "00:16:40": the live recording timer.
+String formatTimer(Duration d) {
+  if (d.isNegative) d = Duration.zero;
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${two(d.inHours)}:${two(d.inMinutes % 60)}:${two(d.inSeconds % 60)}';
+}
+
 class DeviceTab extends StatefulWidget {
   final VoidCallback? onNavigateToSettings;
-  
-  const DeviceTab({super.key, this.onNavigateToSettings});
+  final VoidCallback? onSeeAll;
+
+  const DeviceTab({super.key, this.onNavigateToSettings, this.onSeeAll});
 
   @override
   State<DeviceTab> createState() => _DeviceTabState();
@@ -96,171 +161,403 @@ class _DeviceTabState extends State<DeviceTab> {
   bool _isUserConnecting = false; // Track user-initiated connection
   List<BleDevice> _devices = [];
 
+  bool _active(AppProvider p) => p.isListening || p.isUsingPhoneMic || p.deviceState == DeviceConnectionState.connected;
+
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    
     return Consumer<AppProvider>(
       builder: (context, provider, child) {
+        final now = DateTime.now();
+        final name = SettingsService.userName;
+        final recent = provider.conversations.where((c) => !isBackground(c)).take(3).toList();
         return Scaffold(
-          appBar: AppBar(
-            title: const Text('Omi Local'),
-            backgroundColor: Colors.transparent,
-            bottom: provider.modelStatus.isEmpty
-                ? null
-                : PreferredSize(
-                    preferredSize: const Size.fromHeight(28),
-                    child: Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
+          backgroundColor: _bg,
+          body: Stack(
+            children: [
+              const _Glow(),
+              SafeArea(
+                bottom: false,
+                child: Column(
+                  children: [
+                    _topBar(provider, name),
+                    Expanded(
+                      child: Stack(
                         children: [
-                          const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2)),
-                          const SizedBox(width: 8),
-                          Text(provider.modelStatus, style: const TextStyle(fontSize: 12)),
+                          ListView(
+                            padding: const EdgeInsets.fromLTRB(0, 0, 0, 110),
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 16),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    const SizedBox(height: 36),
+                                    GestureDetector(
+                                      onTap: _editName,
+                                      behavior: HitTestBehavior.opaque,
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          if (name.isNotEmpty)
+                                            Text(
+                                              'Hi ${name.split(' ').first},',
+                                              style: const TextStyle(
+                                                fontSize: 30,
+                                                fontWeight: FontWeight.w500,
+                                                height: 1.1,
+                                              ),
+                                            ),
+                                          Text(
+                                            '${greetingFor(now)}!',
+                                            style: const TextStyle(
+                                              fontSize: 40,
+                                              fontWeight: FontWeight.w700,
+                                              letterSpacing: -0.6,
+                                              height: 1.2,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(height: 28),
+                                    ..._notices(provider),
+                                    if (_active(provider))
+                                      _liveCard(provider)
+                                    else ...[
+                                      _buildOmiCard(provider),
+                                      const SizedBox(height: 12),
+                                      _buildActionCard(
+                                        title: 'Use iPhone Microphone',
+                                        subtitle: 'Record directly from your phone',
+                                        icon: Icons.phone_iphone,
+                                        color: const Color(0xFF00b894),
+                                        onTap: SettingsService.canRecord
+                                            ? () => _startPhoneMicRecording(provider)
+                                            : null,
+                                      ),
+                                    ],
+                                    const SizedBox(height: 36),
+                                    Row(
+                                      children: [
+                                        const Expanded(
+                                          child: Text(
+                                            'Recent conversations',
+                                            style: TextStyle(
+                                              fontSize: 26,
+                                              fontWeight: FontWeight.w600,
+                                              letterSpacing: -0.3,
+                                            ),
+                                          ),
+                                        ),
+                                        Material(
+                                          color: _card,
+                                          shape: const StadiumBorder(),
+                                          child: InkWell(
+                                            customBorder: const StadiumBorder(),
+                                            onTap: widget.onSeeAll,
+                                            child: const Padding(
+                                              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                                              child: Text('See all', style: TextStyle(fontSize: 17)),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 14),
+                                  ],
+                                ),
+                              ),
+                              if (recent.isEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+                                  child: Text(
+                                    'Conversations show up here once they\'re saved.',
+                                    style: TextStyle(fontSize: 16, color: Colors.white.withOpacity(0.5)),
+                                  ),
+                                ),
+                              ...recent.map(
+                                (c) => SummaryConversationCard(
+                                  conversation: c,
+                                  isSelectionMode: false,
+                                  isSelected: false,
+                                  onTap: () => _openConversation(c),
+                                  onLongPress: () {},
+                                  onDelete: () => provider.deleteConversation(c.id),
+                                ),
+                              ),
+                            ],
+                          ),
+                          Positioned(left: 0, right: 0, bottom: 0, child: _askBar()),
                         ],
                       ),
                     ),
-                  ),
-            actions: [
-              if (provider.batteryLevel != null)
-                Container(
-                  margin: const EdgeInsets.only(right: 16),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.surface,
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: Colors.white.withOpacity(0.1)),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        provider.batteryLevel! > 20
-                            ? Icons.battery_full
-                            : Icons.battery_alert,
-                        size: 16,
-                        color: provider.batteryLevel! > 20 ? Colors.greenAccent : Colors.redAccent,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        '${provider.batteryLevel}%',
-                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                      ),
-                    ],
-                  ),
+                  ],
                 ),
+              ),
             ],
           ),
-          body: _buildBody(provider),
         );
       },
     );
   }
 
-  Widget _buildBody(AppProvider provider) {
-    // Show connected view when listening (either Omi or phone mic)
-    if (provider.isListening || provider.isUsingPhoneMic) {
-      return _buildConnectedView(provider);
-    }
-    
-    switch (provider.deviceState) {
-      case DeviceConnectionState.disconnected:
-      case DeviceConnectionState.connecting:
-        return _buildDisconnectedView(provider);
-      case DeviceConnectionState.connected:
-        return _buildConnectedView(provider);
-    }
-  }
+  // ---- Top bar: offline audio, battery + record button, profile ----
 
-  Widget _buildDisconnectedView(AppProvider provider) {
-    final theme = Theme.of(context);
-    
-    return ListView(
-      padding: const EdgeInsets.all(24),
-      children: [
-        // Header
-        const SizedBox(height: 20),
-        Center(
-          child: Container(
-            padding: const EdgeInsets.all(24),
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: const Color(0xFF6C5CE7).withOpacity(0.1),
-              border: Border.all(color: const Color(0xFF6C5CE7).withOpacity(0.2)),
-            ),
-            child: const Icon(Icons.mic, size: 48, color: Color(0xFF6C5CE7)),
+  Widget _topBar(AppProvider provider, String name) {
+    final initials = initialsOf(name);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      child: Row(
+        children: [
+          _GlassButton(
+            tooltip: 'Offline audio',
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SdCardSyncPage())),
+            child: const Icon(Icons.history, size: 26),
           ),
-        ),
-        const SizedBox(height: 24),
-        const Text(
-          'Start Capturing',
-          textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, letterSpacing: -0.5),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          'Choose your audio source\nto capture and transcribe conversations.',
-          textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 14, color: theme.colorScheme.onSurface.withOpacity(0.6), height: 1.5),
-        ),
-        const SizedBox(height: 48),
-
-        // API key warning
-        if (!SettingsService.canRecord) ...[
+          const Spacer(),
           Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.orange.withOpacity(0.1),
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: Colors.orange.withOpacity(0.3)),
-            ),
+            padding: const EdgeInsets.only(left: 18, right: 4, top: 4, bottom: 4),
+            decoration: BoxDecoration(color: Colors.white.withOpacity(0.14), borderRadius: BorderRadius.circular(40)),
             child: Row(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(Icons.warning_amber_rounded, color: Colors.orange),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('Transcription not set up', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.orange)),
-                      const SizedBox(height: 4),
-                      Text('Add a Deepgram key or switch to on-phone transcription in Settings', 
-                        style: TextStyle(fontSize: 12, color: theme.colorScheme.onSurface.withOpacity(0.7))),
-                    ],
-                  ),
+                Text(
+                  provider.batteryLevel != null ? '${provider.batteryLevel}%' : '—',
+                  style: TextStyle(fontSize: 17, color: Colors.white.withOpacity(0.8)),
                 ),
-                TextButton(
-                  onPressed: widget.onNavigateToSettings,
-                  child: const Text('Settings'),
-                ),
+                const SizedBox(width: 10),
+                _RecordButton(listening: provider.isListening, onTap: () => _toggleRecording(provider)),
               ],
             ),
           ),
-          const SizedBox(height: 24),
+          const Spacer(),
+          _GlassButton(
+            tooltip: 'Settings',
+            onTap: widget.onNavigateToSettings,
+            child: initials.isEmpty
+                ? const Icon(Icons.person_outline, size: 26)
+                : Text(initials, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700)),
+          ),
         ],
-        
-        // Connect to Omi Device
-        _buildOmiCard(provider),
-        
-        const SizedBox(height: 16),
-        
-        // Use Phone Microphone
-        _buildActionCard(
-          title: 'Use iPhone Microphone',
-          subtitle: 'Record directly from your phone',
-          icon: Icons.phone_iphone,
-          color: const Color(0xFF00b894),
-          onTap: SettingsService.canRecord ? () => _startPhoneMicRecording(provider) : null,
-        ),
-      ],
+      ),
     );
   }
-  
+
+  Future<void> _toggleRecording(AppProvider provider) async {
+    if (provider.isListening) {
+      await provider.stopListening();
+    } else if (provider.deviceState == DeviceConnectionState.connected) {
+      await _startListening(provider);
+    } else if (!_isScanning) {
+      await _startScan();
+    }
+  }
+
+  // ---- Notices: model loading, transcription not set up ----
+
+  List<Widget> _notices(AppProvider provider) {
+    final out = <Widget>[];
+    if (provider.modelStatus.isNotEmpty || provider.isLoadingModel) {
+      out.add(
+        _notice(
+          leading: const SizedBox(
+            width: 16,
+            height: 16,
+            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.orange),
+          ),
+          text: provider.modelStatus.isNotEmpty ? provider.modelStatus : 'Loading transcription model…',
+        ),
+      );
+    }
+    if (!SettingsService.canRecord) {
+      out.add(
+        _notice(
+          leading: const Icon(Icons.warning_amber_rounded, color: Colors.orange),
+          text: 'Transcription isn\'t set up. Add a Deepgram key or use on-phone transcription.',
+          action: TextButton(onPressed: widget.onNavigateToSettings, child: const Text('Settings')),
+        ),
+      );
+    }
+    return out;
+  }
+
+  Widget _notice({required Widget leading, required String text, Widget? action}) => Container(
+    margin: const EdgeInsets.only(bottom: 12),
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+    decoration: BoxDecoration(color: Colors.orange.withOpacity(0.12), borderRadius: BorderRadius.circular(18)),
+    child: Row(
+      children: [
+        leading,
+        const SizedBox(width: 12),
+        Expanded(child: Text(text, style: const TextStyle(fontSize: 14, height: 1.3))),
+        if (action != null) action,
+      ],
+    ),
+  );
+
+  // ---- The live conversation card ----
+
+  Widget _liveCard(AppProvider provider) {
+    final muted = Colors.white.withOpacity(0.55);
+    final since = provider.conversationSince ?? provider.listeningSince;
+    final segments = provider.liveSegments;
+    final preview = segments.isEmpty
+        ? ''
+        : segments.skip(segments.length > 4 ? segments.length - 4 : 0).map((s) => s.text.trim()).join(' ');
+
+    return Material(
+      color: _card,
+      borderRadius: BorderRadius.circular(26),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(26),
+        onTap: provider.isListening
+            ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => const _LiveTranscriptPage()))
+            : null,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(26),
+            border: Border.all(color: Colors.white.withOpacity(0.06)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      provider.isListening
+                          ? (since != null ? summaryClock(since) : 'Listening')
+                          : provider.isUsingPhoneMic
+                          ? 'iPhone microphone'
+                          : 'Pendant connected',
+                      style: TextStyle(fontSize: 17, color: muted),
+                    ),
+                  ),
+                  if (provider.isListening && since != null)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(color: _live, borderRadius: BorderRadius.circular(20)),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.radio_button_checked, size: 16, color: Colors.white),
+                          const SizedBox(width: 6),
+                          _Ticking(
+                            builder: (now) => Text(
+                              formatTimer(now.difference(since)),
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.white,
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              if (provider.isListening)
+                Text(
+                  preview.isNotEmpty
+                      ? preview
+                      : provider.conversationSince == null
+                      ? 'Listening for speech… a conversation saves after 2 min of silence.'
+                      : 'Listening…',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 19, height: 1.3, color: Colors.white.withOpacity(0.3)),
+                )
+              else
+                Text('Not recording', style: TextStyle(fontSize: 19, color: Colors.white.withOpacity(0.3))),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  if (provider.isListening && segments.isNotEmpty)
+                    _SmallPill(label: 'Save now', onTap: provider.manualSaveConversation),
+                  if (provider.isListening)
+                    _SmallPill(label: 'Stop', onTap: provider.stopListening)
+                  else
+                    _SmallPill(
+                      label: 'Start listening',
+                      onTap: SettingsService.canRecord ? () => _startListening(provider) : null,
+                    ),
+                  if (!provider.isUsingPhoneMic && provider.deviceState == DeviceConnectionState.connected)
+                    _SmallPill(label: 'Disconnect', onTap: provider.disconnectDevice),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ---- "Ask me anything" ----
+
+  Widget _askBar() => Container(
+    padding: const EdgeInsets.fromLTRB(20, 24, 20, 12),
+    decoration: BoxDecoration(
+      gradient: LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [_bg.withOpacity(0), _bg.withOpacity(0.9), _bg],
+        stops: const [0, 0.45, 1],
+      ),
+    ),
+    child: Material(
+      color: const Color(0xFF3A3A3C),
+      shape: StadiumBorder(side: BorderSide(color: Colors.white.withOpacity(0.08))),
+      child: InkWell(
+        customBorder: const StadiumBorder(),
+        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ChatPage())),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 17),
+          child: Row(
+            children: [Text('Ask me anything', style: TextStyle(fontSize: 19, color: Colors.white.withOpacity(0.5)))],
+          ),
+        ),
+      ),
+    ),
+  );
+
+  void _openConversation(Conversation c) =>
+      Navigator.push(context, MaterialPageRoute(builder: (_) => ConversationDetailPage(conversation: c)));
+
+  Future<void> _editName() async {
+    final controller = TextEditingController(text: SettingsService.userName);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Your name'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          textCapitalization: TextCapitalization.words,
+          decoration: const InputDecoration(hintText: 'First and last name'),
+          onSubmitted: (v) => Navigator.pop(context, v),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(context, controller.text), child: const Text('Save')),
+        ],
+      ),
+    );
+    if (name != null && mounted) setState(() => SettingsService.userName = name);
+  }
+
+  // ---- Not connected: pick a source ----
+
   Widget _buildOmiCard(AppProvider provider) {
     final theme = Theme.of(context);
     // Only show connecting state for user-initiated connections
     final isConnecting = _isUserConnecting && provider.deviceState == DeviceConnectionState.connecting;
-    
+
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -269,9 +566,9 @@ class _DeviceTabState extends State<DeviceTab> {
         child: Container(
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
-            color: theme.colorScheme.surface,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: Colors.white.withOpacity(0.05)),
+            color: _card,
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: Colors.white.withOpacity(0.06)),
           ),
           child: Column(
             children: [
@@ -280,19 +577,14 @@ class _DeviceTabState extends State<DeviceTab> {
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: isConnecting 
-                          ? Colors.orange.withOpacity(0.1)
-                          : const Color(0xFF6C5CE7).withOpacity(0.1),
+                      color: isConnecting ? Colors.orange.withOpacity(0.1) : const Color(0xFF6C5CE7).withOpacity(0.1),
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: isConnecting
                         ? const SizedBox(
                             width: 24,
                             height: 24,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Colors.orange,
-                            ),
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.orange),
                           )
                         : const Icon(Icons.bluetooth_audio, color: Color(0xFF6C5CE7)),
                   ),
@@ -304,20 +596,17 @@ class _DeviceTabState extends State<DeviceTab> {
                         Text(
                           isConnecting ? 'Connecting...' : 'Use Omi Device',
                           style: TextStyle(
-                            fontSize: 16, 
+                            fontSize: 16,
                             fontWeight: FontWeight.bold,
                             color: theme.colorScheme.onSurface,
                           ),
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          isConnecting 
+                          isConnecting
                               ? 'Please wait while connecting to your Omi'
                               : 'Connect via Bluetooth for hands-free recording',
-                          style: TextStyle(
-                            fontSize: 12, 
-                            color: theme.colorScheme.onSurface.withOpacity(0.5),
-                          ),
+                          style: TextStyle(fontSize: 12, color: theme.colorScheme.onSurface.withOpacity(0.5)),
                         ),
                       ],
                     ),
@@ -339,43 +628,49 @@ class _DeviceTabState extends State<DeviceTab> {
                   ],
                 ),
                 const SizedBox(height: 12),
-                ..._devices.map((device) => Container(
-                  margin: const EdgeInsets.only(bottom: 8),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.surface,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.white.withOpacity(0.1)),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.bluetooth, size: 20, color: Color(0xFF6C5CE7)),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(device.name.isNotEmpty ? device.name : 'Unknown Device',
-                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-                            Text(device.device.remoteId.str,
-                              style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurface.withOpacity(0.5))),
-                          ],
+                ..._devices.map(
+                  (device) => Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.surface,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.white.withOpacity(0.1)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.bluetooth, size: 20, color: Color(0xFF6C5CE7)),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                device.name.isNotEmpty ? device.name : 'Unknown Device',
+                                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                              ),
+                              Text(
+                                device.device.remoteId.str,
+                                style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurface.withOpacity(0.5)),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                      ElevatedButton(
-                        onPressed: () => _connectToDevice(device, provider),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF6C5CE7),
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                          minimumSize: Size.zero,
-                          textStyle: const TextStyle(fontSize: 13),
+                        ElevatedButton(
+                          onPressed: () => _connectToDevice(device, provider),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF6C5CE7),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                            minimumSize: Size.zero,
+                            textStyle: const TextStyle(fontSize: 13),
+                          ),
+                          child: const Text('Connect'),
                         ),
-                        child: const Text('Connect'),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                )),
+                ),
               ],
             ],
           ),
@@ -383,7 +678,7 @@ class _DeviceTabState extends State<DeviceTab> {
       ),
     );
   }
-  
+
   Widget _buildActionCard({
     required String title,
     required String subtitle,
@@ -393,7 +688,7 @@ class _DeviceTabState extends State<DeviceTab> {
   }) {
     final theme = Theme.of(context);
     final isEnabled = onTap != null;
-    
+
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -402,9 +697,9 @@ class _DeviceTabState extends State<DeviceTab> {
         child: Container(
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
-            color: theme.colorScheme.surface,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: Colors.white.withOpacity(0.05)),
+            color: _card,
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: Colors.white.withOpacity(0.06)),
           ),
           child: Row(
             children: [
@@ -421,16 +716,16 @@ class _DeviceTabState extends State<DeviceTab> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(title, style: TextStyle(
-                      fontSize: 16, 
-                      fontWeight: FontWeight.bold,
-                      color: isEnabled ? theme.colorScheme.onSurface : Colors.grey,
-                    )),
+                    Text(
+                      title,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: isEnabled ? theme.colorScheme.onSurface : Colors.grey,
+                      ),
+                    ),
                     const SizedBox(height: 4),
-                    Text(subtitle, style: TextStyle(
-                      fontSize: 12, 
-                      color: theme.colorScheme.onSurface.withOpacity(0.5)
-                    )),
+                    Text(subtitle, style: TextStyle(fontSize: 12, color: theme.colorScheme.onSurface.withOpacity(0.5))),
                   ],
                 ),
               ),
@@ -442,268 +737,6 @@ class _DeviceTabState extends State<DeviceTab> {
     );
   }
 
-
-  Widget _buildConnectedView(AppProvider provider) {
-    return Column(
-      children: [
-        // Connected Header
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-          child: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.green.withOpacity(0.1),
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(
-                  provider.isUsingPhoneMic ? Icons.phone_iphone : Icons.check, 
-                  color: Colors.green, 
-                  size: 20,
-                ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      provider.isUsingPhoneMic ? 'Phone Mic Active' : 'Connected',
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                    ),
-                    Text(
-                      provider.isUsingPhoneMic ? 'Using iPhone Microphone' : 'Omi Device Ready',
-                      style: const TextStyle(color: Colors.grey, fontSize: 12),
-                    ),
-                  ],
-                ),
-              ),
-              TextButton(
-                onPressed: provider.isUsingPhoneMic 
-                    ? provider.stopListening 
-                    : provider.disconnectDevice,
-                child: Text(provider.isUsingPhoneMic ? 'Stop' : 'Disconnect'),
-              ),
-            ],
-          ),
-        ),
-
-        // Listening status banner
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          color: provider.isLoadingModel
-              ? Colors.orange.withOpacity(0.15)
-              : provider.isListening 
-                  ? Colors.deepPurple.withOpacity(0.15) 
-                  : Colors.grey.withOpacity(0.1),
-          child: Row(
-            children: [
-              if (provider.isLoadingModel) ...[
-                const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.orange),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Loading transcription model...',
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          color: Colors.orange,
-                        ),
-                      ),
-                      Text(
-                        'This may take a moment on first use',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Colors.grey.shade400,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ] else if (provider.isListening) ...[
-                const _PulsingDot(),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _Ticking(
-                        builder: (now) => Text(
-                          provider.listeningSince == null
-                              ? 'Listening...'
-                              : 'Listening · ${formatElapsed(now.difference(provider.listeningSince!))}',
-                          style: const TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: Colors.deepPurpleAccent,
-                            fontFeatures: [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      ),
-                      _Ticking(
-                        builder: (now) => Text(
-                          provider.conversationSince == null
-                              ? 'Saves automatically after 2 min silence'
-                              : 'This conversation ${formatElapsed(now.difference(provider.conversationSince!))} · saves after 2 min silence',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: Colors.grey.shade400,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                // Manual save button
-                if (provider.liveSegments.isNotEmpty)
-                  TextButton.icon(
-                    onPressed: provider.manualSaveConversation,
-                    icon: const Icon(Icons.save, size: 18),
-                    label: const Text('Save Now'),
-                  ),
-              ] else ...[
-                const Icon(Icons.mic_off, color: Colors.grey),
-                const SizedBox(width: 12),
-                const Expanded(child: Text('Not listening')),
-                ElevatedButton(
-                  onPressed: SettingsService.canRecord
-                      ? () => _startListening(provider)
-                      : null,
-                  child: const Text('Start'),
-                ),
-              ],
-            ],
-          ),
-        ),
-
-        // Toggle button
-        Padding(
-          padding: const EdgeInsets.all(16),
-          child: ElevatedButton.icon(
-            onPressed: provider.isListening
-                ? provider.stopListening
-                : () => _startListening(provider),
-            icon: Icon(provider.isListening ? Icons.stop : Icons.mic),
-            label: Text(provider.isListening ? 'Stop Listening' : 'Start Listening'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: provider.isListening ? Colors.red : Colors.deepPurple,
-              foregroundColor: Colors.white,
-              minimumSize: const Size(double.infinity, 60),
-            ),
-          ),
-        ),
-
-        // Live transcript
-        if (provider.liveSegments.isNotEmpty)
-          Expanded(
-            child: Container(
-              margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.grey.withOpacity(0.1),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.grey.withOpacity(0.2)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const Text(
-                        'Current Conversation',
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      const Spacer(),
-                      Text(
-                        '${provider.liveSegments.length} segments',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Colors.grey.shade400,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  Expanded(
-                    child: ListView.builder(
-                      itemCount: provider.liveSegments.length,
-                      reverse: false,
-                      itemBuilder: (context, index) {
-                        final segment = provider.liveSegments[index];
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 4,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: _getSpeakerColor(segment.speakerId),
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: Text(
-                                  'S${segment.speakerId}',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(child: Text(segment.text)),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          )
-        else if (provider.isListening)
-          const Expanded(
-            child: Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.mic, size: 64, color: Colors.grey),
-                  SizedBox(height: 16),
-                  Text(
-                    'Waiting for speech...',
-                    style: TextStyle(color: Colors.grey, fontSize: 16),
-                  ),
-                ],
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-
-  Color _getSpeakerColor(int speakerId) {
-    final colors = [
-      Colors.blue,
-      Colors.green,
-      Colors.orange,
-      Colors.purple,
-      Colors.teal,
-    ];
-    return colors[speakerId % colors.length];
-  }
-
   Future<void> _startScan() async {
     setState(() {
       _isScanning = true;
@@ -711,7 +744,7 @@ class _DeviceTabState extends State<DeviceTab> {
     });
 
     final provider = context.read<AppProvider>();
-    
+
     await for (final devices in provider.scanForDevices()) {
       setState(() => _devices = devices);
     }
@@ -723,15 +756,13 @@ class _DeviceTabState extends State<DeviceTab> {
     setState(() => _isUserConnecting = true);
     await provider.stopScan();
     setState(() => _isScanning = false);
-    
+
     final success = await provider.connectToDevice(device);
-    
+
     if (mounted) {
       setState(() => _isUserConnecting = false);
       if (!success) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Failed to connect to device')),
-        );
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Failed to connect to device')));
       }
     }
   }
@@ -741,9 +772,7 @@ class _DeviceTabState extends State<DeviceTab> {
       await provider.startListening();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.toString())),
-        );
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
       }
     }
   }
@@ -753,13 +782,10 @@ class _DeviceTabState extends State<DeviceTab> {
       await provider.startListeningWithPhoneMic();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.toString())),
-        );
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
       }
     }
   }
-
 }
 
 /// "4:05" or "1:02:09".
@@ -798,45 +824,152 @@ class _TickingState extends State<_Ticking> {
   Widget build(BuildContext context) => widget.builder(DateTime.now());
 }
 
-/// Pulsing red dot indicator for active recording
-class _PulsingDot extends StatefulWidget {
-  const _PulsingDot();
+class _Glow extends StatelessWidget {
+  const _Glow();
 
   @override
-  State<_PulsingDot> createState() => _PulsingDotState();
+  Widget build(BuildContext context) => SizedBox(
+    height: 460,
+    width: double.infinity,
+    child: DecoratedBox(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.centerLeft,
+          end: Alignment.centerRight,
+          colors: [Color(0xFFA9781C), Color(0xFFB0703A), Color(0xFF94597A), Color(0xFF5E4A9E)],
+        ),
+      ),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [_bg.withOpacity(0.15), _bg.withOpacity(0.55), _bg],
+            stops: const [0, 0.55, 1],
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
-class _PulsingDotState extends State<_PulsingDot>
-    with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
+class _GlassButton extends StatelessWidget {
+  final Widget child;
+  final VoidCallback? onTap;
+  final String tooltip;
+  const _GlassButton({required this.child, required this.onTap, required this.tooltip});
 
   @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      duration: const Duration(milliseconds: 1000),
-      vsync: this,
-    )..repeat(reverse: true);
-  }
+  Widget build(BuildContext context) => Tooltip(
+    message: tooltip,
+    child: Material(
+      color: Colors.white.withOpacity(0.14),
+      shape: const CircleBorder(),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onTap,
+        child: SizedBox(width: 56, height: 56, child: Center(child: child)),
+      ),
+    ),
+  );
+}
+
+class _RecordButton extends StatelessWidget {
+  final bool listening;
+  final VoidCallback onTap;
+  const _RecordButton({required this.listening, required this.onTap});
 
   @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
+  Widget build(BuildContext context) => Tooltip(
+    message: listening ? 'Stop listening' : 'Start listening',
+    child: GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 48,
+        height: 48,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: listening ? const Color(0xFF0F3B2C) : const Color(0xFF2C2C2E),
+          border: Border.all(color: listening ? _live : Colors.white24, width: 2),
+        ),
+        child: Icon(
+          listening ? Icons.radio_button_checked : Icons.mic_none,
+          color: listening ? _live : Colors.white70,
+          size: 24,
+        ),
+      ),
+    ),
+  );
+}
+
+class _SmallPill extends StatelessWidget {
+  final String label;
+  final VoidCallback? onTap;
+  const _SmallPill({required this.label, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: Colors.white.withOpacity(onTap == null ? 0.04 : 0.08),
+    shape: const StadiumBorder(),
+    child: InkWell(
+      customBorder: const StadiumBorder(),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        child: Text(label, style: TextStyle(fontSize: 15, color: Colors.white.withOpacity(onTap == null ? 0.3 : 0.85))),
+      ),
+    ),
+  );
+}
+
+/// The whole live transcript, opened from the live card.
+class _LiveTranscriptPage extends StatelessWidget {
+  const _LiveTranscriptPage();
+
+  static const _speakerColors = [Colors.blue, Colors.green, Colors.orange, Colors.purple, Colors.teal];
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, child) {
-        return Container(
-          width: 12,
-          height: 12,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: Colors.red.withOpacity(0.5 + _controller.value * 0.5),
+    return Consumer<AppProvider>(
+      builder: (context, provider, _) {
+        final segments = provider.liveSegments;
+        return Scaffold(
+          appBar: AppBar(
+            title: const Text('Live conversation'),
+            actions: [
+              if (segments.isNotEmpty)
+                TextButton(onPressed: provider.manualSaveConversation, child: const Text('Save now')),
+            ],
           ),
+          body: segments.isEmpty
+              ? const Center(
+                  child: Text('Waiting for speech…', style: TextStyle(color: Colors.grey, fontSize: 16)),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.all(20),
+                  itemCount: segments.length,
+                  itemBuilder: (context, i) {
+                    final s = segments[i];
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: _speakerColors[s.speakerId % _speakerColors.length],
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text('S${s.speakerId}', style: const TextStyle(color: Colors.white, fontSize: 12)),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(child: Text(s.text, style: const TextStyle(fontSize: 17, height: 1.35))),
+                        ],
+                      ),
+                    );
+                  },
+                ),
         );
       },
     );
