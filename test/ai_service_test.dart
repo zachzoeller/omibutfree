@@ -133,8 +133,8 @@ void main() {
   });
 
   test('recording needs only transcription, not an AI server', () {
-    expect(SettingsService.transcriptionMode, 'sherpa');
-    expect(SettingsService.canRecord, isTrue);
+    expect(SettingsService.transcriptionMode, 'home');
+    expect(SettingsService.canRecord, isTrue, reason: 'without NAS sync, home mode falls back to Kroko');
     expect(SettingsService.hasAiServer, isFalse);
   });
 

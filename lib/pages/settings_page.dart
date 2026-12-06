@@ -194,6 +194,18 @@ class _SettingsPageState extends State<SettingsPage> {
             child: Column(
               children: [
                 _buildRadioTile(
+                  title: 'At home (NAS)',
+                  subtitle: SettingsService.syncConfigured
+                      ? 'Phone relays pendant audio · home PC transcribes'
+                      : 'Set up NAS sync first · phone mic uses Kroko',
+                  value: 'home',
+                  groupValue: SettingsService.transcriptionMode,
+                  icon: Icons.home_outlined,
+                  onChanged: (value) => setState(() => SettingsService.transcriptionMode = value!),
+                ),
+                Divider(height: 1, color: theme.dividerColor.withOpacity(0.1)),
+
+                _buildRadioTile(
                   title: 'Cloud (Deepgram)',
                   subtitle: 'Sends your audio to Deepgram · needs API key',
                   value: 'cloud',

@@ -4,6 +4,8 @@
 /// conversations. Batches already fetched but not yet transcribed are picked
 /// up again at app start.
 import 'debug_log.dart';
+import 'home_relay.dart';
+import 'sync_service.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
@@ -123,7 +125,7 @@ class OfflineSyncService extends ChangeNotifier {
 
   /// Call at app start: finishes batches fetched earlier but not transcribed.
   Future<void> processPending({required String deviceKey}) async {
-    if (_running || paused) return;
+    if (_running || (paused && !SettingsService.useHome)) return;
     _running = true;
     try {
       await _process(deviceKey);
@@ -172,7 +174,21 @@ class OfflineSyncService extends ChangeNotifier {
 
   Future<void> _process(String deviceKey) async {
     final dir = await audioDir();
-    if (pendingRingFiles(dir).isEmpty || _save == null) return;
+    if (pendingRingFiles(dir).isEmpty) return;
+    if (SettingsService.useHome && SettingsService.syncConfigured) {
+      // Nothing heavy on the phone: send it home, background or not.
+      final out = await streamUploadDir();
+      final key = safeKey(deviceKey);
+      var chunks = 0;
+      for (final f in pendingRingFiles(dir)) {
+        _set('Sending offline audio home…');
+        chunks += await relayRingFile(f, (start, frames) => queueChunk(out, key, start, frames));
+      }
+      dlog('offline: queued $chunks chunk(s) for home transcription');
+      unawaited(SyncService.instance.uploadStream());
+      return;
+    }
+    if (_save == null) return;
     if (paused) {
       dlog('offline: ${pendingRingFiles(dir).length} batch(es) wait for the app to be opened');
       return;

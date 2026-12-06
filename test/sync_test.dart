@@ -1,10 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:omi_local/models/conversation.dart';
 import 'package:omi_local/services/database_service.dart';
+import 'package:omi_local/services/home_relay.dart';
 import 'package:omi_local/services/settings_service.dart';
 import 'package:omi_local/services/sync_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -37,6 +39,8 @@ class FakeNas {
   final summaries = <Map<String, dynamic>>[];
   final pulls = <String?>[];
   final uploads = <String, int>{}; // path → bytes
+  /// Conversations the home PC transcribed, served at GET /v1/conversations.
+  final homeConversations = <Map<String, dynamic>>[];
   String Function(Map<String, dynamic> item) itemStatus = (_) => 'applied';
   Future<void> Function()? beforeReply;
 
@@ -51,6 +55,13 @@ class FakeNas {
         auth.add(req.headers.value('authorization'));
         req.response.statusCode = status;
         req.response.write('{"ok":true}');
+        await req.response.close();
+        return;
+      }
+      if (req.method == 'GET' && req.uri.path == '/v1/conversations') {
+        final since = req.uri.queryParameters['since'];
+        final items = homeConversations.where((s) => since == null || (s['changed_at'] as String).compareTo(since) >= 0).toList();
+        req.response.write(jsonEncode({'ok': true, 'items': items, 'next': items.isEmpty ? since : items.last['changed_at']}));
         await req.response.close();
         return;
       }
@@ -109,6 +120,7 @@ void main() {
     SyncService.instance.resetForTest();
     SyncService.instance.isOnWifiOverride = null;
     SyncService.instance.audioUploadDir = () async => Directory('${tmp.path}/none');
+    SyncService.instance.streamDir = () async => Directory('${tmp.path}/stream');
   });
 
   tearDown(() async {
@@ -382,6 +394,56 @@ void main() {
       await DatabaseService.saveMemory(Memory(id: 'm1', content: 'x', category: 'fact', createdAt: t0));
       expect(await SyncService.instance.syncNow(manual: true), isFalse);
       expect(nas.requests, isEmpty);
+    });
+
+    test('home mode: relayed audio goes up oldest first, home conversations come down', () async {
+      final dir = Directory('${tmp.path}/stream');
+      final frame = Uint8List(40)..[0] = 23 << 3;
+      await queueChunk(dir, 'A0:8A', 1765000030000, [frame]);
+      await queueChunk(dir, 'A0:8A', 1765000000000, [frame, frame]);
+      nas.homeConversations.add({
+        'id': 'h1',
+        'deleted': false,
+        'changed_at': '2026-12-05T20:01:00.000Z',
+        'record': {
+          'id': 'h1',
+          'created_at': t0.millisecondsSinceEpoch,
+          'title': null,
+          'summary': null,
+          'segments': [
+            {'text': 'Want tacos?', 'speaker_id': 0, 'start': 0, 'end': 1.5, 'is_user': false},
+          ],
+        },
+      });
+      var reloads = 0;
+      SyncService.instance.onSummaries = () => reloads++;
+
+      expect(await SyncService.instance.syncNow(), isTrue);
+      expect(nas.uploads.keys, ['/v1/stream/A08A/1765000000000.ogg', '/v1/stream/A08A/1765000030000.ogg']);
+      expect(dir.listSync(), isEmpty, reason: 'uploaded chunks are deleted');
+      final c = (await DatabaseService.getConversation('h1'))!;
+      expect(c.segments.single.text, 'Want tacos?');
+      expect(await outbox(), isEmpty, reason: 'home conversations do not go back up');
+      expect(reloads, 1);
+
+      // Pulled again (the cursor is inclusive): unchanged, so no reload.
+      await SyncService.instance.syncNow();
+      expect(reloads, 1);
+
+      // Deleted on the NAS side (merged into another conversation).
+      nas.homeConversations[0] = {'id': 'h1', 'deleted': true, 'changed_at': '2026-12-05T20:05:00.000Z', 'record': null};
+      await SyncService.instance.syncNow();
+      expect(await DatabaseService.getConversation('h1'), isNull);
+      expect(reloads, 2);
+    });
+
+    test('home mode: chunks wait while the NAS is away', () async {
+      final dir = Directory('${tmp.path}/stream');
+      await queueChunk(dir, 'A08A', 1765000000000, [Uint8List(40)..[0] = 23 << 3]);
+      nas.status = 500;
+      await SyncService.instance.uploadStream();
+      expect(dir.listSync().length, 1);
+      expect(SyncService.instance.pendingStream, 1);
     });
   });
 }

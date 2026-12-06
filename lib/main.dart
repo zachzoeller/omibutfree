@@ -32,6 +32,7 @@ void main() async {
 
     // Initialize settings
     await SettingsService.init();
+    SettingsService.migrateToHomeTranscription();
 
     // Keep app data out of iCloud Backup
     await BackupExclusion.apply();

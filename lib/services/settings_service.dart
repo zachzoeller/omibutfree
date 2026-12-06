@@ -173,16 +173,30 @@ class SettingsService {
   static String get language => prefs.getString('language') ?? 'en';
   static set language(String value) => prefs.setString('language', value);
 
-  // Transcription mode: 'sherpa' (default, on-device streaming), 'whisper'
-  // (on-device batch), or 'cloud' (Deepgram, sends audio off the phone)
-  static String get transcriptionMode => prefs.getString('transcription_mode') ?? 'sherpa';
+  // Transcription mode: 'home' (default: the phone relays the pendant's audio
+  // to omi-sync, which transcribes it on the home PC), 'sherpa' (on-device
+  // streaming), 'whisper' (on-device batch), or 'cloud' (Deepgram).
+  static String get transcriptionMode => prefs.getString('transcription_mode') ?? 'home';
   static set transcriptionMode(String value) => prefs.setString('transcription_mode', value);
+
+  /// Moves an existing install to 'home' once (the user chose it on 2026-12-05);
+  /// after that, whatever is picked in Settings stays.
+  static void migrateToHomeTranscription() {
+    if (prefs.getBool('home_mode_migrated') ?? false) return;
+    prefs.setString('transcription_mode', 'home');
+    prefs.setBool('home_mode_migrated', true);
+  }
+
+  /// The phone only relays audio; the NAS transcribes. Phone mic recording
+  /// still uses the on-phone model (it has no Opus frames to relay).
+  static bool get useHome => transcriptionMode == 'home';
   
   // Whisper model size: 'tiny' or 'base'
   static String get whisperModelSize => prefs.getString('whisper_model_size') ?? 'tiny';
   static set whisperModelSize(String value) => prefs.setString('whisper_model_size', value);
   
   static bool get useLocalTranscription => transcriptionMode == 'sherpa' || transcriptionMode == 'whisper';
+  // Home mode keeps Kroko for the phone microphone, so it counts as Sherpa there.
   static bool get useSherpa => transcriptionMode == 'sherpa';
   static bool get useWhisper => transcriptionMode == 'whisper';
   static bool get useDeepgram => transcriptionMode == 'cloud';
@@ -213,7 +227,7 @@ class SettingsService {
 
   // Helper
   /// Recording only needs a working transcription engine.
-  static bool get canRecord => useLocalTranscription || hasDeepgramKey;
+  static bool get canRecord => useHome || useLocalTranscription || hasDeepgramKey;
   /// Summaries, memories, tasks, chat and Hold-to-Ask need an AI server.
   static bool get hasAiServer => aiBaseUrl.isNotEmpty && aiModel.isNotEmpty;
   static bool get hasDeepgramKey => deepgramApiKey.isNotEmpty;

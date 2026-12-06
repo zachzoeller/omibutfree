@@ -7,6 +7,7 @@ import '../models/conversation.dart';
 import '../providers/app_provider.dart';
 import '../services/ble_service.dart';
 import '../services/settings_service.dart';
+import '../services/sync_service.dart';
 import 'chat_page.dart';
 import 'conversation_detail_page.dart';
 import 'settings_page.dart';
@@ -384,7 +385,11 @@ class _DeviceTabState extends State<DeviceTab> {
     final muted = Colors.white.withOpacity(0.55);
     final since = provider.conversationSince ?? provider.listeningSince;
     final segments = provider.liveSegments;
-    final preview = segments.isEmpty
+    final relaying = provider.isRelaying;
+    final homeText = ((provider.homeLive?['latest'] as Map?)?['text'] as String? ?? '').trim();
+    final preview = relaying
+        ? homeText
+        : segments.isEmpty
         ? ''
         : segments.skip(segments.length > 4 ? segments.length - 4 : 0).map((s) => s.text.trim()).join(' ');
 
@@ -393,7 +398,7 @@ class _DeviceTabState extends State<DeviceTab> {
       borderRadius: BorderRadius.circular(20),
       child: InkWell(
         borderRadius: BorderRadius.circular(20),
-        onTap: provider.isListening
+        onTap: provider.isListening && !relaying
             ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => const _LiveTranscriptPage()))
             : null,
         child: Container(
@@ -447,6 +452,8 @@ class _DeviceTabState extends State<DeviceTab> {
                 Text(
                   preview.isNotEmpty
                       ? preview
+                      : relaying
+                      ? 'Sending audio home… the home PC transcribes it.'
                       : provider.conversationSince == null
                       ? 'Listening for speech… a conversation saves after 2 min of silence.'
                       : 'Listening…',
@@ -456,12 +463,13 @@ class _DeviceTabState extends State<DeviceTab> {
                 )
               else
                 Text('Not recording', style: TextStyle(fontSize: 16, color: Colors.white.withOpacity(0.3))),
+              if (relaying) _HomeRelayStatus(provider: provider),
               const SizedBox(height: 10),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  if (provider.isListening && segments.isNotEmpty)
+                  if (provider.isListening && !relaying && segments.isNotEmpty)
                     _SmallPill(label: 'Save now', onTap: provider.manualSaveConversation),
                   if (provider.isListening)
                     _SmallPill(label: 'Stop', onTap: provider.stopListening)
@@ -955,6 +963,42 @@ class _LiveTranscriptPage extends StatelessWidget {
                 ),
         );
       },
+    );
+  }
+}
+
+
+/// Under the live card in home mode: how far the home PC has got.
+class _HomeRelayStatus extends StatelessWidget {
+  const _HomeRelayStatus({required this.provider});
+  final AppProvider provider;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(listenable: SyncService.instance, builder: (context, _) => _build());
+
+  Widget _build() {
+    final sync = SyncService.instance;
+    final waiting = (provider.homeLive?['waiting'] as num?)?.toInt() ?? 0;
+    final queued = sync.pendingStream;
+    final parts = [
+      'Transcribed at home',
+      if (queued > 0) '$queued chunk${queued == 1 ? '' : 's'} to send',
+      if (waiting > 0) '$waiting waiting for the PC',
+    ];
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Row(
+        children: [
+          Icon(Icons.home_outlined, size: 14, color: Colors.white.withOpacity(0.4)),
+          const SizedBox(width: 5),
+          Expanded(
+            child: Text(
+              parts.join(' · '),
+              style: TextStyle(fontSize: 12.5, color: Colors.white.withOpacity(0.4)),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

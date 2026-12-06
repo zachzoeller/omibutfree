@@ -320,6 +320,49 @@ class DatabaseService {
     onChange?.call();
   }
 
+  /// Saves conversations transcribed at home (items of GET /v1/conversations).
+  /// They came from the NAS, so their outbox rows are removed in the same
+  /// transaction: nothing is sent back. A deleted item (merged into another
+  /// conversation on the NAS) is removed here too. Returns how many changed.
+  static Future<int> saveHomeConversations(List<Map<String, dynamic>> items) async {
+    final db = await database;
+    var changed = 0;
+    await db.transaction((txn) async {
+      for (final it in items) {
+        final id = it['id'];
+        if (id is! String) continue;
+        final record = it['record'];
+        if (it['deleted'] == true || record is! Map<String, dynamic>) {
+          changed += await txn.delete('conversations', where: 'id = ?', whereArgs: [id]);
+          await txn.delete('conversation_ai', where: 'id = ?', whereArgs: [id]);
+        } else {
+          final segments = (record['segments'] as List? ?? const [])
+              .cast<Map<String, dynamic>>()
+              .map((x) => TranscriptSegment.fromJson(x).toJson())
+              .toList();
+          final row = {
+            'id': id,
+            'created_at': (record['created_at'] as num).toInt(),
+            'title': (record['title'] as String?) ?? '',
+            'summary': (record['summary'] as String?) ?? '',
+            'transcript': jsonEncode(segments),
+          };
+          final old = await txn.query('conversations', where: 'id = ?', whereArgs: [id]);
+          if (old.isNotEmpty &&
+              old.first['transcript'] == row['transcript'] &&
+              old.first['created_at'] == row['created_at']) {
+            continue;
+          }
+          await txn.insert('conversations', row, conflictAlgorithm: ConflictAlgorithm.replace);
+          changed++;
+        }
+        await txn.delete('sync_outbox', where: 'entity = ? AND entity_id = ?', whereArgs: ['conversation', id]);
+      }
+    });
+    if (changed > 0) onChange?.call();
+    return changed;
+  }
+
   /// Saves LLM summaries from the NAS (items of GET /v1/enrichment). Only
   /// finished ones are kept; a "skipped" or "failed" one clears any old row.
   /// Returns how many conversations changed.

@@ -9,10 +9,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
 import 'database_service.dart';
+import 'home_relay.dart';
 import 'offline_sync_service.dart';
 import 'settings_service.dart';
 
@@ -34,6 +36,14 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Where offline audio waits for upload (tests point it at a temp dir).
   Future<Directory> Function() audioUploadDir = OfflineSyncService.audioUploadDir;
+
+  /// Where relayed pendant audio waits for upload (home transcription).
+  Future<Directory> Function() streamDir = streamUploadDir;
+  int _pendingStream = 0;
+  int get pendingStream => _pendingStream;
+  bool _streaming = false;
+  DateTime? _streamRetryAfter;
+  Timer? _streamTimer;
   int _pendingAudio = 0;
   int get pendingAudio => _pendingAudio;
 
@@ -58,6 +68,8 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     DatabaseService.onChange = _onLocalChange;
     _timer = Timer.periodic(periodic, (_) => syncNow());
+    // Relayed audio goes up within seconds; this catches anything that failed.
+    _streamTimer = Timer.periodic(const Duration(seconds: 30), (_) => uploadStream());
     try {
       _connectivitySub = Connectivity().onConnectivityChanged.listen((_) {
         _resetBackoff();
@@ -199,6 +211,8 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
       }
 
       await _uploadAudio(url, token);
+      await uploadStream();
+      await _pullHomeConversations(url, token);
       await _pullSummaries(url, token);
 
       // Nothing to send: still check the NAS answers, so "Last synced" always
@@ -238,6 +252,103 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
   VoidCallback? onSummaries;
 
   static const _summaryCursorKey = 'ai_summary_cursor';
+  static const _homeCursorKey = 'home_conversation_cursor';
+
+  /// Pulls conversations the NAS transcribed from relayed audio. They're
+  /// saved without going back into the outbox. An older omi-sync (404) is ignored.
+  Future<void> _pullHomeConversations(String url, String token) async {
+    var cursor = SettingsService.prefs.getString(_homeCursorKey);
+    var changed = 0;
+    for (var page = 0; page < 50; page++) {
+      final uri = _uri(url, '/v1/conversations').replace(queryParameters: {if (cursor != null) 'since': cursor});
+      final res = await client.get(uri, headers: _headers(token)).timeout(requestTimeout);
+      if (res.statusCode == 404) return;
+      if (res.statusCode == 401) throw const SyncException('NAS rejected the token');
+      if (res.statusCode != 200) throw SyncException('NAS answered HTTP ${res.statusCode} for conversations');
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      final items = (body['items'] as List? ?? const []).cast<Map<String, dynamic>>();
+      changed += await DatabaseService.saveHomeConversations(items);
+      final next = body['next'] as String?;
+      if (next != null) await SettingsService.prefs.setString(_homeCursorKey, next);
+      if (next == null || next == cursor || items.length < 200) break;
+      cursor = next;
+    }
+    if (changed > 0) {
+      debugPrint('NAS conversations: $changed changed');
+      onSummaries?.call();
+    }
+  }
+
+  /// Uploads relayed pendant audio, oldest first, deleting each chunk once the
+  /// NAS has it. Runs apart from syncNow so a chunk goes up within seconds.
+  Future<void> uploadStream() async {
+    if (_streaming || !SettingsService.syncConfigured) return;
+    if (_streamRetryAfter != null && DateTime.now().isBefore(_streamRetryAfter!)) return;
+    _streaming = true;
+    try {
+      final dir = await streamDir();
+      if (!dir.existsSync()) {
+        _pendingStream = 0;
+        return;
+      }
+      final chunks = dir.listSync().whereType<File>().map(StreamChunkFile.fromFile).whereType<StreamChunkFile>().toList()
+        ..sort((a, b) => a.startMs.compareTo(b.startMs));
+      _pendingStream = chunks.length;
+      if (chunks.isEmpty) return;
+      if (SettingsService.syncWifiOnly && !await _onWifi()) return;
+      final url = SettingsService.nasUrl;
+      final token = SettingsService.syncToken;
+      for (final c in chunks) {
+        final res = await client
+            .put(
+              _uri(url, '/v1/stream/${c.deviceKey}/${c.startMs}.ogg'),
+              headers: {'Authorization': 'Bearer $token', 'Content-Type': 'audio/ogg'},
+              body: await c.file.readAsBytes(),
+            )
+            .timeout(const Duration(seconds: 60));
+        if (res.statusCode == 401) throw const SyncException('NAS rejected the token');
+        if (res.statusCode != 200) throw SyncException('NAS answered HTTP ${res.statusCode} for relayed audio');
+        await c.file.delete();
+        _pendingStream--;
+      }
+      _streamRetryAfter = null;
+    } catch (e) {
+      // Away from home or the NAS is down: try again shortly; the chunks wait.
+      _streamRetryAfter = DateTime.now().add(const Duration(seconds: 30));
+      debugPrint('Relayed audio upload failed: $e');
+    } finally {
+      _streaming = false;
+      notifyListeners();
+    }
+  }
+
+  /// The NAS's view of the pendant's current conversation (GET /v1/live), or
+  /// null if it can't be reached.
+  Future<Map<String, dynamic>?> fetchLive(String deviceKey) async {
+    if (!SettingsService.syncConfigured) return null;
+    try {
+      final uri = _uri(SettingsService.nasUrl, '/v1/live').replace(queryParameters: {'device': deviceKey});
+      final res = await client.get(uri, headers: _headers(SettingsService.syncToken)).timeout(const Duration(seconds: 10));
+      if (res.statusCode != 200) return null;
+      return jsonDecode(res.body) as Map<String, dynamic>;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Transcribes a short clip at home right away (pendant reminders).
+  Future<String> transcribeClip(Uint8List ogg) async {
+    if (!SettingsService.syncConfigured) throw const SyncException('NAS sync is not set up');
+    final res = await client
+        .post(
+          _uri(SettingsService.nasUrl, '/v1/transcribe'),
+          headers: {'Authorization': 'Bearer ${SettingsService.syncToken}', 'Content-Type': 'audio/ogg'},
+          body: ogg,
+        )
+        .timeout(const Duration(seconds: 30));
+    if (res.statusCode != 200) throw SyncException('NAS answered HTTP ${res.statusCode} for the clip');
+    return (jsonDecode(res.body)['text'] as String? ?? '').trim();
+  }
 
   /// Pulls the NAS's LLM summaries made since the last pull. They're stored
   /// apart from the conversations, so nothing goes back to the NAS. An older
@@ -305,11 +416,14 @@ class SyncService extends ChangeNotifier with WidgetsBindingObserver {
   void resetForTest() {
     _resetBackoff();
     _syncing = false;
+    _streaming = false;
+    _streamRetryAfter = null;
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    _streamTimer?.cancel();
     _debounce?.cancel();
     _connectivitySub?.cancel();
     WidgetsBinding.instance.removeObserver(this);

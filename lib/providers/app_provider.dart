@@ -14,6 +14,8 @@ import '../services/deepgram_service.dart';
 import '../services/ai_service.dart';
 import '../services/offline_sync_service.dart';
 import '../services/sync_service.dart';
+import '../services/home_relay.dart';
+import '../services/ogg_opus.dart';
 import '../services/reminder_alerts.dart';
 import '../services/reminder_parser.dart';
 import '../services/refine_service.dart';
@@ -200,7 +202,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
       // Fetch speech models now, not at the first recording: otherwise the
       // first conversation or reminder has no text while the model downloads.
-      unawaited(_prefetchModels());
+      if (!SettingsService.useHome) unawaited(_prefetchModels());
 
       // Second pass (Parakeet) on saved audio
       final jobsDir = await RefineService.jobsDir();
@@ -390,7 +392,11 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
 
     _isUsingPhoneMic = false;
 
-    if (SettingsService.transcriptionMode == 'sherpa') {
+    if (SettingsService.useHome && SettingsService.syncConfigured) {
+      await _startHomeRelay();
+      return;
+    }
+    if (_liveEngine == 'sherpa') {
       await _startListeningWhileKrokoLoads();
       return;
     }
@@ -413,6 +419,69 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     debugPrint(
       'Started continuous listening with Omi device (${SettingsService.transcriptionMode})',
     );
+  }
+
+  // === Home transcription: the phone only relays pendant audio ===
+
+  HomeRelay? _relay;
+  bool get isRelaying => _relay != null;
+  Timer? _livePoll;
+  Map<String, dynamic>? _homeLive;
+  /// The NAS's view of the current conversation: latest text, chunks waiting.
+  Map<String, dynamic>? get homeLive => _homeLive;
+  String? _lastHomeId;
+  String? _lastHomeEnd;
+
+  String get _pendantKey => safeKey(SettingsService.savedDeviceId);
+
+  Future<void> _startHomeRelay() async {
+    final dir = await streamUploadDir();
+    _relay = HomeRelay(
+      deviceKey: _pendantKey,
+      onChunk: (key, start, frames) async {
+        try {
+          await queueChunk(dir, key, start, frames);
+          unawaited(SyncService.instance.uploadStream());
+        } catch (e) {
+          dlog('relay: could not queue a chunk: $e');
+        }
+      },
+    );
+    await _bleService.startAudioStream();
+    _audioSubscription = _bleService.audioStream.listen(_handleOmiAudioData);
+    _isListening = true;
+    _listeningSince = DateTime.now();
+    _startNewConversation();
+    _livePoll?.cancel();
+    _livePoll = Timer.periodic(const Duration(seconds: 15), (_) => _pollHomeLive());
+    unawaited(_pollHomeLive());
+    notifyListeners();
+    dlog('live: relaying pendant audio home');
+  }
+
+  Future<void> _pollHomeLive() async {
+    // The home card only matters while the app is on screen.
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (state != null && state != AppLifecycleState.resumed) return;
+    final live = await SyncService.instance.fetchLive(_pendantKey);
+    if (live == null) return;
+    _homeLive = live;
+    final latest = live['latest'] as Map<String, dynamic>?;
+    final id = latest?['id'] as String?;
+    final end = '${latest?['end']}';
+    if (id != null && (id != _lastHomeId || end != _lastHomeEnd)) {
+      _lastHomeId = id;
+      _lastHomeEnd = end;
+      unawaited(SyncService.instance.syncNow());
+    }
+    notifyListeners();
+  }
+
+  Future<void> _stopHomeRelay() async {
+    _livePoll?.cancel();
+    _livePoll = null;
+    _relay?.flush();
+    _relay = null;
   }
 
   /// Starts the pendant's audio at once and loads Kroko meanwhile (up to a
@@ -484,10 +553,14 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
   }
 
   /// Initialize transcription services based on selected mode
+  /// What transcribes on the phone: home mode uses Kroko for the phone mic
+  /// (nothing to relay) and when NAS sync isn't set up.
+  String get _liveEngine => SettingsService.useHome ? 'sherpa' : SettingsService.transcriptionMode;
+
   Future<void> _startTranscriptionServices({
     required bool useOpusEncoding,
   }) async {
-    final transcriptionMode = SettingsService.transcriptionMode;
+    final transcriptionMode = _liveEngine;
 
     // Validate API keys for cloud mode
     if (transcriptionMode == 'cloud' && !SettingsService.hasDeepgramKey) {
@@ -782,6 +855,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     await _flushTranscribers();
     _reminderTranscript = '';
     _reminderFrames = [];
+    _relay?.breakStream(); // the clip is cut out of the relayed audio
     _isReminderCaptureActive = true;
     HapticFeedback.mediumImpact();
     _bleService.triggerHaptic(2); // "listening"
@@ -828,6 +902,14 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     final frames = _reminderFrames;
     _reminderFrames = [];
     _traceReminder('finish: live="$spoken" frames=${frames.length}');
+    if (_relay != null && frames.isNotEmpty) {
+      try {
+        spoken = await SyncService.instance.transcribeClip(OggOpusWriter.build(frames));
+        _traceReminder('home="$spoken"');
+      } catch (e) {
+        _traceReminder('home failed: $e');
+      }
+    } else
     // Parakeet hears the clip far better than the live model ("set a
     // reminder" came out as "said our minder"); a few seconds, if ready.
     if (frames.isNotEmpty && await ParakeetService.isReady()) {
@@ -909,6 +991,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       await _saveCurrentConversation();
     }
     _liveAudio?.discard(); // anything not saved above isn't kept
+    await _stopHomeRelay();
 
     await _audioSubscription?.cancel();
     _audioSubscription = null;
@@ -1449,6 +1532,16 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     if (audioData.length <= 3) return;
     final trimmedAudio = audioData.sublist(3);
 
+    if (_relay != null) {
+      final frame = Uint8List.fromList(trimmedAudio);
+      if (_isReminderCaptureActive) {
+        _reminderFrames.add(frame);
+      } else {
+        _relay!.add(frame);
+      }
+      return;
+    }
+
     // Keep the Opus frames: reminder speech for its own second pass, other
     // speech for the conversation's second pass.
     if (_isReminderCaptureActive) {
@@ -1476,7 +1569,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       if (_isAiQueryProcessing) return;
 
       // Route to active transcription service
-      final transcriptionMode = SettingsService.transcriptionMode;
+      final transcriptionMode = _liveEngine;
       switch (transcriptionMode) {
         case 'sherpa':
           if (pcmData != null) _sherpaService?.addAudio(pcmData);
@@ -1502,7 +1595,7 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
     final alignedData = Uint8List.fromList(audioData);
 
     // Route to active transcription service
-    final transcriptionMode = SettingsService.transcriptionMode;
+    final transcriptionMode = _liveEngine;
     switch (transcriptionMode) {
       case 'sherpa':
         _sherpaService?.addAudio(alignedData);

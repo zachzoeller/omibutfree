@@ -266,3 +266,41 @@ class OfflineAudioProcessor {
     return saves;
   }
 }
+
+/// Home transcription: queues a fetched batch's recordings for upload as
+/// ~30 s Ogg chunks named by their real start time, then deletes the batch.
+/// [queue] writes one chunk (home_relay.queueChunk). Returns chunks queued.
+Future<int> relayRingFile(
+  File file,
+  Future<void> Function(int startMs, List<Uint8List> frames) queue, {
+  Duration chunkLength = const Duration(seconds: 30),
+  Duration maxGap = const Duration(minutes: 2),
+}) async {
+  final records = readRecords(await file.readAsBytes());
+  final groups = groupRecords(records, _seqOf(file), maxGap: maxGap);
+  var queued = 0;
+  for (final g in groups) {
+    final totalMs = g.frames.fold<int>(0, (n, f) => n + OggOpusWriter.samplesPerPacket(f)) ~/ 48;
+    // Pendant clock unset: best guess is "just before it was fetched".
+    var start = g.startEpoch != null ? g.startEpoch! * 1000 : _savedMsOf(file) - totalMs;
+    var chunk = <Uint8List>[];
+    var samples = 0;
+    for (final f in g.frames) {
+      chunk.add(f);
+      samples += OggOpusWriter.samplesPerPacket(f);
+      if (samples >= chunkLength.inMilliseconds * 48) {
+        await queue(start, chunk);
+        queued++;
+        start += samples ~/ 48;
+        chunk = [];
+        samples = 0;
+      }
+    }
+    if (chunk.isNotEmpty) {
+      await queue(start, chunk);
+      queued++;
+    }
+  }
+  await file.delete();
+  return queued;
+}
