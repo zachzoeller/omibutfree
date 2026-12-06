@@ -954,7 +954,8 @@ class AppProvider with ChangeNotifier, WidgetsBindingObserver {
       _summariesHooked = true;
       SyncService.instance.onSummaries = () => loadConversations();
     }
-    _conversations = await DatabaseService.getConversations();
+    // The Summary tab groups them by day; keep a few months on hand.
+    _conversations = await DatabaseService.getConversations(limit: 500);
     notifyListeners();
   }
 

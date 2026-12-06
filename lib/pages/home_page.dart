@@ -56,9 +56,9 @@ class _HomePageState extends State<HomePage> {
               label: 'Live',
             ),
             BottomNavigationBarItem(
-              icon: Icon(Icons.history_outlined),
-              activeIcon: Icon(Icons.history),
-              label: 'History',
+              icon: Icon(Icons.auto_stories_outlined),
+              activeIcon: Icon(Icons.auto_stories),
+              label: 'Summary',
             ),
             BottomNavigationBarItem(
               icon: Icon(Icons.psychology_outlined),
